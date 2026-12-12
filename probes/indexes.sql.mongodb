@@ -1,0 +1,2 @@
+db.t.create_index("x")
+db.t.create_index("p")

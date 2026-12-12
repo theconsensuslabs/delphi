@@ -1,0 +1,5 @@
+-- ClickHouse has no secondary B-trees; minmax skip indexes are the nearest.
+ALTER TABLE t ADD INDEX t_x x TYPE minmax GRANULARITY 1;
+ALTER TABLE t ADD INDEX t_p p TYPE minmax GRANULARITY 1;
+ALTER TABLE t MATERIALIZE INDEX t_x SETTINGS mutations_sync = 2;
+ALTER TABLE t MATERIALIZE INDEX t_p SETTINGS mutations_sync = 2;

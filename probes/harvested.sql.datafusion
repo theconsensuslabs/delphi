@@ -1,0 +1,12 @@
+-- DataFusion takes no constraints; nullability comes from the expressions.
+CREATE TABLE t AS SELECT
+  CAST(value AS INT) AS id, CAST(value % 100 - 50 AS INT) AS i, CAST(value * 7 % 100 - 50 AS INT) AS j,
+  CAST(CASE WHEN value % 7 = 0 THEN NULL ELSE value % 100 - 50 END AS INT) AS k,
+  CAST(CASE WHEN value % 11 = 0 THEN NULL ELSE value * 3 % 100 - 50 END AS INT) AS m,
+  CAST(CASE WHEN value % 13 = 0 THEN NULL ELSE value * 11 % 100 - 50 END AS INT) AS n,
+  value % 2 = 0 AS b, CASE WHEN value % 5 = 0 THEN NULL ELSE value % 3 = 0 END AS c,
+  CASE WHEN value % 7 = 3 THEN NULL ELSE value % 4 = 0 END AS d, CAST(value AS VARCHAR) AS s,
+  CASE WHEN value % 9 = 0 THEN NULL WHEN value % 6 = 0 THEN 'foo' WHEN value % 6 = 1 THEN 'Foo' WHEN value % 6 = 2 THEN 'bar'
+       WHEN value % 6 = 3 THEN 'BAR' WHEN value % 6 = 4 THEN 'abc' ELSE '' END AS u,
+  CAST(CASE WHEN value % 17 = 0 THEN NULL ELSE (value % 100 - 50) / 4.0 END AS DOUBLE) AS f
+FROM generate_series(1, 1000);

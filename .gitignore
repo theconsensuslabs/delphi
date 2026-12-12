@@ -1,0 +1,29 @@
+# Go binaries
+/delphi
+/refbench
+/cmd/refbench/refbench
+*.test
+*.prof
+*.out
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Calcite build (build.sh writes to ~/.cache/delphi, but mvn can leave these)
+/calcite/target/
+
+# Editors and OS
+.DS_Store
+*~
+\#*#
+.#*
+*.swp
+.idea/
+.vscode/
+
+# Scratch output from ad hoc runs; dated runs under results/ are kept
+*.log
+/tmp/

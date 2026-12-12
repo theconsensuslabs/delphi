@@ -1,0 +1,9 @@
+-- Small granules, so primary-key and skip-index pruning show in rows read.
+-- Columns are NOT NULL unless declared Nullable.
+CREATE TABLE t (
+  id Int32, x Int32, y Int32, z Int32, w Int32, n Nullable(Int32), p Bool, q Bool, r Bool, s String,
+  CONSTRAINT x_nonnegative CHECK x >= 0, CONSTRAINT s_short CHECK length(s) <= 5)
+  ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 16;
+INSERT INTO t SELECT number, number % 1000, number * 7 % 1000, number * 13 % 1000, number * 17 % 1000,
+  if(number % 10 = 0, NULL, number % 1000), number % 2 = 0, number % 3 = 0, number % 5 = 0, toString(number)
+  FROM numbers(1, 10000);

@@ -1,0 +1,7 @@
+-- DataFusion takes no CHECK constraint; nullability comes from the expressions.
+CREATE TABLE t AS SELECT
+  CAST(value AS INT) AS id, CAST(value % 1000 AS INT) AS x, CAST(value * 7 % 1000 AS INT) AS y,
+  CAST(value * 13 % 1000 AS INT) AS z, CAST(value * 17 % 1000 AS INT) AS w,
+  CAST(CASE WHEN value % 10 = 0 THEN NULL ELSE value % 1000 END AS INT) AS n,
+  value % 2 = 0 AS p, value % 3 = 0 AS q, value % 5 = 0 AS r, CAST(value AS VARCHAR) AS s
+FROM generate_series(1, 10000);

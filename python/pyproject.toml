@@ -1,0 +1,11 @@
+[project]
+name = "delphi-driver"
+version = "1"
+description = "Drives Hyper, MongoDB, and Elasticsearch for delphi, and runs its reference procedures and Z3 cross-check"
+requires-python = ">=3.12"
+dependencies = [
+  "tableauhyperapi",
+  "pymongo",
+  "sqlglot",
+  "z3-solver",
+]
