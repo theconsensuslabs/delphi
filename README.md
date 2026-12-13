@@ -1702,3 +1702,12 @@ constant propagation.
   Mathematical Monthly* 62(9):627-631, 1955.
 - Daniel J. Rosenkrantz and Harry B. Hunt III. Processing conjunctive
   predicates and queries. *VLDB 1980*, 64-72.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+The predicates in
+[probes/boolean-minimization/harvested.sql](probes/boolean-minimization/harvested.sql)
+come from the simplifier tests of Calcite, CockroachDB, DataFusion, DuckDB,
+and PostgreSQL. Each one keeps the license of the engine it came from, and
+the file names the source file and line of every predicate.
