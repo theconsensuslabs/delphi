@@ -56,9 +56,11 @@ where one exists, and References at the end gives the full entries.
     column, `x > 5 AND x < 3`), `set` (intersecting IN lists), and
     `integer` (`x > 1 AND x < 2`, unsatisfiable over the integers only).
     Conjunctions of `x op c` and `x op y + c` are decided in polynomial time
-    without `<>`, and `<>` makes them hard (Rosenkrantz and Hunt 1980).
-    Guo, Sun, and Weiss (1996) decide these comparisons efficiently over the
-    reals and treat the integer domain separately. `set-distinct` adds `<>`
+    unless `<>` relates two columns, and then they are NP-hard (Rosenkrantz
+    and Hunt 1980).
+    Guo, Sun, and Weiss decide `x op c` and `x op y` (1996a) and then
+    `x op y + c` (1996b) efficiently over the reals and treat the integer
+    domain separately. `set-distinct` adds `<>`
     between columns over IN lists, which needs a case split.
   - Differences between columns: `chain`, where a constant bound can be
     pushed along `x > y` (`x > y AND y > 5 AND x < 3`), and `cycle`, where
@@ -67,7 +69,7 @@ where one exists, and References at the end gives the full entries.
     finds.
   - `linear` and `linear-int`: sums over several columns, by Fourier-Motzkin
     elimination over the reals (Dantzig and Eaves 1973) and the Omega test
-    over the integers (Pugh 1992).
+    over the integers (Pugh 1991).
   - Strings: `like-prefix` (`s LIKE '1%'` as a range on `s`) and
     `like-contain` (substrings between patterns).
   - `function`: what a function can return, such as `lower(s)` never
@@ -113,7 +115,7 @@ where one exists, and References at the end gives the full entries.
   nothing to drop, as a control. The three outputs differ: a rewriter that
   notices an empty range need not notice a full one, and one that proves
   contradictions need not drop implied leaves. Implication between
-  comparisons is the problem Guo, Sun, and Weiss (1996) solve, and finding
+  comparisons is the problem Guo, Sun, and Weiss (1996a) solve, and finding
   every leaf the rest of a formula makes redundant is the simplification of
   Dillig, Dillig, and Aiken (2010). `(p AND q) OR (NOT p AND r) OR
   (q AND r)` drops `q AND r`, the consensus of the other two arms
@@ -1253,7 +1255,8 @@ Grant, and Minker 1990).
 **Verdict.** The predicate is unsatisfiable when it contradicts the
 premises, so the best plan reads nothing, and valid when the predicate's
 negation does, so the best plan drops the filter. `online` asks both with
-DPLL(T) (Nieuwenhuis, Oliveras, and Tinelli 2006). The search puts the
+DPLL(T) (Ganzinger, Hagen, Nieuwenhuis, Oliveras, and Tinelli 2004;
+Nieuwenhuis, Oliveras, and Tinelli 2006). The search puts the
 literals under ANDs onto a trail, checks them, and then picks an arm of the
 first open OR. When a check fails, QuickXplain (Junker 2004) finds the
 earlier decisions the failure needs. They become a nogood that no later
@@ -1269,12 +1272,12 @@ Each check runs the theories in this order:
    tried for the column with the fewest.
 4. Linear arithmetic. Each comparison is divided by the GCD of the
    comparison's coefficients, and the constant is rounded, which is how `2 * x = 3` and
-   `x > 1 AND x < 2` fail (Pugh 1992). Differences go to Bellman-Ford,
+   `x > 1 AND x < 2` fail (Pugh 1991). Differences go to Bellman-Ford,
    which finds a negative cycle or else a solution (Bellman 1958; Cotton
    and Maler 2006). A `<>` is checked against that solution and split into
    `<` or `>` only when the solution breaks it. Wider sums go to the Omega
    test's equality elimination and then the Fourier-Motzkin real shadow
-   (Pugh 1992; Dantzig and Eaves 1973), which can miss a contradiction over
+   (Pugh 1991; Dantzig and Eaves 1973), which can miss a contradiction over
    the integers but never reports one that is not there.
 5. Theory combination: each theory reports which terms equal a constant or
    each other, congruence and evaluation turn those into facts about
@@ -1658,18 +1661,24 @@ constant propagation.
 - D. M. Cohen, S. R. Dalal, M. L. Fredman, and G. C. Patton. The AETG
   system: an approach to testing based on combinatorial design. *IEEE
   Transactions on Software Engineering* 23(7):437-444, 1997.
-- George B. Dantzig and B. Curtis Eaves. Fourier-Motzkin elimination and
-  its dual. *Journal of Combinatorial Theory, Series A* 14(3):288-297, 1973.
 - Scott Cotton and Oded Maler. Fast and flexible difference constraint
   propagation for DPLL(T). *SAT 2006*, LNCS 4121:170-183.
+- George B. Dantzig and B. Curtis Eaves. Fourier-Motzkin elimination and
+  its dual. *Journal of Combinatorial Theory, Series A* 14(3):288-297, 1973.
 - Isil Dillig, Thomas Dillig, and Alex Aiken. Small formulas for large
   programs: on-line constraint simplification in scalable static analysis.
   *SAS 2010*, LNCS 6337:236-252.
 - Paolo Guagliardo and Leonid Libkin. A formal semantics of SQL queries,
   its validation, and applications. *PVLDB* 11(1):27-39, 2017.
+- Harald Ganzinger, George Hagen, Robert Nieuwenhuis, Albert Oliveras, and
+  Cesare Tinelli. DPLL(T): fast decision procedures. *CAV 2004*, LNCS
+  3114:175-188.
 - Sha Guo, Wei Sun, and Mark A. Weiss. Solving satisfiability and
   implication problems in database systems. *ACM Transactions on Database
-  Systems* 21(2):270-293, 1996.
+  Systems* 21(2):270-293, 1996a.
+- Sha Guo, Wei Sun, and Mark A. Weiss. On satisfiability, equivalence, and
+  implication problems involving conjunctive queries in database systems.
+  *IEEE Transactions on Knowledge and Data Engineering* 8(4):604-616, 1996b.
 - Ulrich Junker. QUICKXPLAIN: preferred explanations and relaxations for
   over-constrained problems. *AAAI 2004*, 167-172.
 - Jonathan J. King. QUIST: a system for semantic query optimization in
@@ -1686,10 +1695,9 @@ constant propagation.
   SAT modulo theories: from an abstract Davis-Putnam-Logemann-Loveland
   procedure to DPLL(T). *Journal of the ACM* 53(6):937-977, 2006.
 - Patrick Prosser. Hybrid algorithms for the constraint satisfaction
-  problem. *Computational Intelligence* 9(3), 1993.
+  problem. *Computational Intelligence* 9(3):268-299, 1993.
 - William Pugh. The Omega test: a fast and practical integer programming
-  algorithm for dependence analysis. *Communications of the ACM*
-  35(8):102-114, 1992.
+  algorithm for dependence analysis. *Supercomputing '91*, 4-13, 1991.
 - W. V. Quine. A way to simplify truth functions. *The American
   Mathematical Monthly* 62(9):627-631, 1955.
 - Daniel J. Rosenkrantz and Harry B. Hunt III. Processing conjunctive

@@ -45,7 +45,7 @@ HEADER = """-- Predicate simplification probes for delphi, laid out on the seven
 --            (a constant bound pushed along x > y), cycle (a closure over
 --            comparisons between columns; Bellman 1958), linear (sums over
 --            columns; Dantzig and Eaves 1973), linear-int (sums over the
---            integers; Pugh 1992), like-prefix (LIKE 'a%' as a range),
+--            integers; Pugh 1991), like-prefix (LIKE 'a%' as a range),
 --            like-contain (substrings between patterns), or function (what
 --            a function can return)
 --   nulls    no (NOT NULL columns), yes (a nullable column), literal, or
