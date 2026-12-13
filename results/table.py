@@ -1,10 +1,17 @@
-"""table.py RESULTS [PROBES]: the README's results table, graded from delphi's JSON.
+"""table.py RESULTS [PROBES]: the README's results tables, graded from delphi's JSON.
+
+table.py --overview RESULTS PROBES ...: for each pair, how many probes each
+engine planned optimally, one column per probe set, ranked by the first set.
+Every table ranks the engines by the share of judged probes they planned
+optimally.
 
 RESULTS holds ENGINE.jsonl for every engine, online.jsonl, and
 online-nocheck.jsonl, as run.sh writes them for PROBES (default
 probes.sql). Each cell compares the engine's plan with the best plan the
-reference shows is possible. For composed.sql a second table gives, for each
-value of each axis, how many of the probes judged each engine planned
+reference shows is possible. Each section of PROBES gets a table with an
+engine per row and a probe per column, followed by a table of how many probes
+each engine planned optimally. For composed.sql a table per axis gives, for
+each value of that axis, how many of the probes judged each engine planned
 optimally."""
 import json
 import os
@@ -74,6 +81,14 @@ def aligned(rows):
                          for c, w in zip(r, widths)) + "|" for r in rows]
 
 
+def symbol(grade):
+  """A grade as its table cell: the emoji alone, with "stats" after one
+  that rests on column statistics."""
+  if grade == "n/a":
+    return grade
+  return grade.split()[0] + (" stats" if grade.endswith("(statistics)") else "")
+
+
 def mark(r, or_arm):
   """E empty plan, R zero rows read at run time (or, under OR id = 7, the
   work of a lookup), W wrong count, x rejected, n/a untranslatable."""
@@ -95,9 +110,13 @@ def mark(r, or_arm):
 
 # The axes the composed probes vary, in the order the summary lists them.
 AXES = ["seed", "form", "nulls", "premise", "depth"]
+# The axis that groups a probe set with no section comments into tables.
+GROUPS = ["seed", "columns"]
 
 
-def main(results, probes_name="probes.sql"):
+def graded(results, probes_name):
+  """The engines' display names, the probes graded in each section, each
+  engine's [optimal, judged] count, and those counts by axis value."""
   probes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../probes/boolean-minimization", probes_name)
   engines = [e for e, _ in ENGINES]
   data = {e: load(results, e) for e in engines}
@@ -111,12 +130,12 @@ def main(results, probes_name="probes.sql"):
   for e, name in ENGINES:
     words = name.split(" ", 1)
     names.append(" ".join([words[0], version(results, e)] + words[1:]))
-  columns = len(ENGINES) + 4
-  rows = [["Probe"] + names + ["Reference verdict", "Redundant leaves", "Reference (online) against Z3"],
-          ["---"] * columns]
+  # Each section's probes in order, and each probe's cells by engine.
+  sections = {}
+  section = None
   for line in open(probes).read().split("\n---\n")[1].splitlines():
     if line.startswith("-- "):
-      rows.append(["**%s**" % line[3:]] + [""] * (columns - 1))
+      section = line[3:]
       continue
     q = line.split(";")[0]
     pred = predicate(q)
@@ -125,6 +144,8 @@ def main(results, probes_name="probes.sql"):
       continue
     note = line.split("# ")[1] if "# " in line else ""
     axes = dict(kv.split("=") for kv in note.split())
+    # A probe set without section comments is grouped by its first axis.
+    title = section or next("%s: %s" % (k.capitalize(), axes[k]) for k in GROUPS if k in axes)
     premise = axes.get("premise", "none")
     o = online[q]["default"]["plan"]
     # A composed probe in distribute form keeps an id = 7 arm once factored.
@@ -189,7 +210,7 @@ def main(results, probes_name="probes.sql"):
             cell = by_axis.setdefault((axis, axes[axis]), {}).setdefault(e, [0, 0])
             cell[1] += 1
             cell[0] += p.startswith("✅") or i.startswith("✅")
-      cells.append(p if p == i else "%s plain, %s indexed" % (p.split()[0], i.split()[0]))
+      cells.append(symbol(p) if p == i else "%s/%s" % (symbol(p), symbol(i)))
     if ideal == "baseline":
       ref = "➖ baseline"
     else:
@@ -203,22 +224,81 @@ def main(results, probes_name="probes.sql"):
           cell[0] += ref.startswith("✅")
     leaves = sum(l.startswith("redundant:") for l in o)
     shown = pred if len(pred) < 60 else pred[:57] + "..."
-    rows.append(["`%s`" % shown] + cells + [o[0], str(leaves) if leaves else "none", ref])
-  rows.append(["**Optimal, of the probes judged**"] + ["%d of %d" % tuple(score[e]) for e in engines] +
-              ["", "", "%d of %d" % tuple(score["online"])])
-  print("\n".join(aligned(rows)))
-  if by_axis:
+    sections.setdefault(title, []).append(
+      ("`%s`" % shown, dict(zip(engines, cells)), symbol(ref), o[0], str(leaves) if leaves else "none"))
+  return names, sections, score, by_axis
+
+
+def main(results, probes_name="probes.sql"):
+  names, sections, score, by_axis = graded(results, probes_name)
+  name = dict(zip([e for e, _ in ENGINES], names))
+  engines = ranked(score)
+  names = [name[e] for e in engines]
+  first = True
+  for title, probes_in in sections.items():
+    if not first:
+      print()
+    first = False
+    print("**%s**" % title)
     print()
-    print("| Axis value | " + " | ".join(names) + " | Reference (online) |")
-    print("|---|" + "---|" * (len(ENGINES) + 1))
-    for axis in AXES:
-      for (a, value), cells in by_axis.items():
-        if a == axis:
-          print("| %s=%s | %s |" % (axis, value, " | ".join(
-            "%d of %d" % tuple(cells[e]) if e in cells else "none judged" for e in engines + ["online"])))
+    rows = [["Engine"] + [p[0] for p in probes_in], ["---"] * (len(probes_in) + 1)]
+    rows += [[n] + [p[1][e] for p in probes_in] for e, n in zip(engines, names)]
+    rows.append(["Reference (online) against Z3"] + [p[2] for p in probes_in])
+    rows.append(["Reference verdict"] + [p[3] for p in probes_in])
+    rows.append(["Redundant leaves"] + [p[4] for p in probes_in])
+    print("\n".join(aligned(rows)))
+  print()
+  print("**Optimal, of the probes judged**")
+  print()
+  rows = [["Engine", "Optimal"], ["---"] * 2]
+  rows += [[n, share(score[e])] for e, n in zip(engines + ["online"], names + ["Reference (online)"])]
+  print("\n".join(aligned(rows)))
+  for axis in AXES:
+    values = [v for a, v in by_axis if a == axis]
+    if not values:
+      continue
+    print()
+    print("**Optimal by %s**" % axis)
+    print()
+    rows = [["Engine"] + ["%s=%s" % (axis, v) for v in values], ["---"] * (len(values) + 1)]
+    for e, n in zip(engines + ["online"], names + ["Reference (online)"]):
+      rows.append([n] + [share(by_axis[axis, v][e]) if e in by_axis[axis, v] else "none judged"
+                            for v in values])
+    print("\n".join(aligned(rows)))
+
+def share(count):
+  """An [optimal, judged] count as a cell, with the percentage that ranks it."""
+  return "%d of %d (%d%%)" % (count[0], count[1], round(100 * count[0] / count[1]))
+
+
+def ranked(score):
+  """The engines, most probes planned optimally first, as a share of the
+  probes judged, since engines differ in how many probes do not apply."""
+  return sorted((e for e, _ in ENGINES), key=lambda e: -score[e][0] / max(score[e][1], 1))
+
+
+# Column titles for the overview, by probe set.
+SETS = {"probes.sql": "Single-axis", "composed.sql": "Composed", "case-split.sql": "Case-split"}
+
+
+def overview(pairs):
+  """One table of how many probes each engine planned optimally in each
+  probe set, from RESULTS PROBES pairs."""
+  sets = [graded(r, p) for r, p in pairs]
+  if any(s[0] != sets[0][0] for s in sets):
+    sys.exit("overview: engine versions differ between result sets")
+  name = dict(zip([e for e, _ in ENGINES], sets[0][0]), online="Reference (online)")
+  rows = [["Engine"] + [SETS.get(p, p) for _, p in pairs], ["---"] * (len(pairs) + 1)]
+  for e in ranked(sets[0][2]) + ["online"]:
+    rows.append([name[e]] + [share(s[2][e]) for s in sets])
+  print("\n".join(aligned(rows)))
 
 
 if __name__ == "__main__":
-  if len(sys.argv) not in (2, 3):
-    sys.exit("usage: table.py RESULTS [PROBES]")
-  main(*sys.argv[1:])
+  args = sys.argv[1:]
+  if args[:1] == ["--overview"] and len(args) > 1 and len(args) % 2 == 1:
+    overview(list(zip(args[1::2], args[2::2])))
+  elif len(args) in (1, 2):
+    main(*args)
+  else:
+    sys.exit("usage: table.py RESULTS [PROBES] | table.py --overview RESULTS PROBES ...")

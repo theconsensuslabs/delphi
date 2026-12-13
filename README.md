@@ -195,7 +195,7 @@ The two agree on every verdict and redundant leaf in `probes.sql`.
 
 ### Results
 
-Twelve engines ran `probes.sql`, each on a plain table and with secondary
+Twelve engines ran each probe set, each on a plain table and with secondary
 indexes on `x` and `p`. Each engine is the latest release of the newest
 major version, except MariaDB, whose 13.2 series is still a release
 candidate.
@@ -207,25 +207,25 @@ v26.4.2, Elasticsearch 9.6.0, online (sqlglot) 30.40.0, and z3 (z3-solver)
 5.5.0.0.
 
 Each cell compares the engine with the best plan the reference shows is
-possible. Where the plain and indexed tables differ, the cell shows both, as
-in "❌ plain, ✅ indexed".
+possible. Where the plain and indexed tables differ, the cell shows the plain
+table's grade and then the indexed table's, as in ❌/✅.
 
 | Cell | Meaning |
 |---|---|
-| ✅ optimal | the best plan possible: a contradiction planned empty, reading nothing; a contradiction under `OR id = 7` executed at the cost of a single-row lookup; a predicate TRUE on every row planned with no filter; a predicate with redundant leaves planned with them gone; or, with nothing to simplify, the right count |
-| ✅ optimal (statistics) | optimal, but from the column statistics the engine keeps, not from logic: the engine plans the probe the same way on a table with no CHECK constraint |
-| 🟡 run time | the plan shows a scan, but executing it read no rows, so the engine found the contradiction when the scan started. SQLite counts bytecode steps, not rows, so a SQLite cell is 🟡 when the run on the table without indexes stayed within the 50 steps a lookup takes, which no scan of 10,000 rows can. An index seek whose range holds no entries also reads no rows, so `x < 0` and `x > 1 AND x < 2` with the index on `x` are 🟡 without any proof |
-| ❌ missed | the engine read rows the reference shows it need not read, or kept leaves the reference shows are redundant. A scan of the index on `x` that finds a few rows and filters them is ❌: the index narrowed the scan, and nothing proved the predicate empty |
-| ➖ baseline | `id = 7`, the calibration row, which has nothing to simplify |
-| ➖ not shown | the plan prints no filter to count, because the engine read the single matching row while planning: MySQL's "Rows fetched before execution" and MariaDB's const tables, which test every leaf on that row and leave WHERE as a constant |
-| ⛔ wrong count | the engine returned the wrong number of rows |
-| 🚫 rejected | the engine refused the query |
+| ✅ | optimal: the best plan possible: a contradiction planned empty, reading nothing; a contradiction under `OR id = 7` executed at the cost of a single-row lookup; a predicate TRUE on every row planned with no filter; a predicate with redundant leaves planned with them gone; or, with nothing to simplify, the right count |
+| ✅ stats | optimal, but from the column statistics the engine keeps, not from logic: the engine plans the probe the same way on a table with no CHECK constraint |
+| 🟡 | run time: the plan shows a scan, but executing it read no rows, so the engine found the contradiction when the scan started. SQLite counts bytecode steps, not rows, so a SQLite cell is 🟡 when the run on the table without indexes stayed within the 50 steps a lookup takes, which no scan of 10,000 rows can. An index seek whose range holds no entries also reads no rows, so `x < 0` and `x > 1 AND x < 2` with the index on `x` are 🟡 without any proof |
+| ❌ | missed: the engine read rows the reference shows it need not read, or kept leaves the reference shows are redundant. A scan of the index on `x` that finds a few rows and filters them is ❌: the index narrowed the scan, and nothing proved the predicate empty |
+| ➖ | baseline: `id = 7`, the calibration probe, which has nothing to simplify. Elsewhere, not shown: the plan prints no filter to count, because the engine read the single matching row while planning: MySQL's "Rows fetched before execution" and MariaDB's const tables, which test every leaf on that row and leave WHERE as a constant |
+| ⛔ | wrong count: the engine returned the wrong number of rows |
+| 🚫 | rejected: the engine refused the query |
 | n/a | the probe tests a premise the engine's setup cannot declare (Calcite, Hyper, DataFusion, MongoDB, and Elasticsearch take no CHECK constraint, and the last two have no NOT NULL), or the engine's query language has no equivalent: no MongoDB filter keeps SQL's meaning of `x IN (1, NULL)` |
 
-The last three columns describe the reference. Reference verdict and
-Redundant leaves are what `online` concludes. The last column grades `online`
-against Z3: ✅ optimal when it reaches Z3's verdict and finds at least as
-many redundant leaves, ❌ missed when Z3 proves more, and 🛑 gave up when the
+Each section of the probe set gets a table with an engine per row and a
+probe per column. The last three rows describe the reference. Reference
+verdict and Redundant leaves are what `online` concludes. The row Reference
+(online) against Z3 grades `online`: ✅ when it reaches Z3's verdict and
+finds at least as many redundant leaves, ❌ when Z3 proves more, and 🛑 when the
 work budget or a cap stopped `online` before it finished. Z3 counts a check
 that runs past 5 seconds as not proved, so Z3's answer is the most any
 procedure here proves, not a guarantee that nothing more is provable.
@@ -245,17 +245,45 @@ holds the predicates Hyper cannot evaluate as a restriction on the scan.
 Where the redundancy rests
 on the CHECK constraint, an engine without one is n/a.
 
-The PostgreSQL column with `constraint_exclusion` on adds
+The PostgreSQL row with `constraint_exclusion` on adds
 `-variant exclusion:setup=constraint-exclusion.sql`, or
 `constraint-exclusion-indexed.sql` with the indexes; the default,
 `partition`, skips the check on ordinary tables. `python/check_redundant.py`
 confirms each redundant leaf against data: replacing it with the value the
-reference claims leaves DuckDB's count unchanged. The last row counts the
-probes where an engine is optimal with or without an index, leaving out ➖
-and n/a.
+reference claims leaves DuckDB's count unchanged.
 
-The table leaves out 10 of the 68 probes that grade the same on every
-engine as a row it keeps: the four-column width chains, the 8-atom ordinary
+The table below counts, for each probe set, the probes where an engine is
+optimal with or without an index, leaving out ➖ and n/a. Every results table
+ranks the engines by this share, and this one ranks them by the single-axis
+set. The sets differ in design and size, so their counts are not added
+together.
+
+| Engine                                       | Single-axis     | Composed        | Case-split      |
+|----------------------------------------------|-----------------|-----------------|-----------------|
+| Calcite 1.42.0                               | 30 of 52 (58%)  | 11 of 44 (25%)  | 4 of 12 (33%)   |
+| CockroachDB 26.4.2                           | 31 of 57 (54%)  | 21 of 53 (40%)  | 2 of 12 (17%)   |
+| DuckDB 2.0.1                                 | 29 of 57 (51%)  | 10 of 53 (19%)  | 0 of 12 (0%)    |
+| Elasticsearch 9.6.0                          | 25 of 51 (49%)  | 14 of 45 (31%)  | 2 of 12 (17%)   |
+| DataFusion 56.0.0                            | 25 of 52 (48%)  | 10 of 44 (23%)  | 3 of 12 (25%)   |
+| Hyper 0.0.27579                              | 23 of 52 (44%)  | 6 of 44 (14%)   | 1 of 12 (8%)    |
+| PostgreSQL 19.0 with constraint_exclusion on | 25 of 57 (44%)  | 15 of 53 (28%)  | 3 of 12 (25%)   |
+| ClickHouse 26.11.16.15                       | 23 of 57 (40%)  | 4 of 53 (8%)    | 0 of 12 (0%)    |
+| MongoDB 9.0.9                                | 19 of 50 (38%)  | 13 of 44 (30%)  | 3 of 12 (25%)   |
+| MySQL 26.10.0                                | 21 of 56 (38%)  | 15 of 53 (28%)  | 1 of 12 (8%)    |
+| MariaDB 13.1.2                               | 20 of 56 (36%)  | 15 of 53 (28%)  | 1 of 12 (8%)    |
+| PostgreSQL 19.0                              | 14 of 57 (25%)  | 8 of 53 (15%)   | 2 of 12 (17%)   |
+| SQLite 3.55.0                                | 7 of 57 (12%)   | 4 of 53 (8%)    | 0 of 12 (0%)    |
+| Reference (online)                           | 57 of 57 (100%) | 54 of 54 (100%) | 12 of 12 (100%) |
+
+```
+python results/table.py --overview results/2026-12-12 probes.sql \
+  results/2026-12-13/composed composed.sql results/2026-12-13/case-split case-split.sql
+```
+
+### Single-axis results
+
+The tables leave out 10 of the 68 probes that grade the same on every
+engine as a probe they keep: the four-column width chains, the 8-atom ordinary
 filter, `(x = 1 OR x = 2) AND (x = 3 OR x = 4)`, and the 8, 32, and 128-atom
 copies of the base contradiction and of the OR of primary keys. These
 commands regenerate the run and the table; `probes.sql` has gained seven
@@ -268,84 +296,381 @@ python results/table.py results/2026-12-12
 python results/pgplan.py results/2026-12-12
 ```
 
-| Probe                                                                                                           | DuckDB 2.0.1            | SQLite 3.55.0        | DataFusion 56.0.0 | ClickHouse 26.11.16.15  | PostgreSQL 19.0      | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0        | MariaDB 13.1.2       | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9        | CockroachDB 26.4.2   | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves | Reference (online) against Z3 |
-|-----------------------------------------------------------------------------------------------------------------|-------------------------|----------------------|-------------------|-------------------------|----------------------|----------------------------------------------|----------------------|----------------------|----------------|-----------------|----------------------|----------------------|---------------------|-------------------|------------------|-------------------------------|
-| **Calibration: one row by primary key, the work a folded contradiction should cost.**                           |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `id = 7`                                                                                                        | ➖ baseline             | ➖ baseline          | ➖ baseline       | ➖ baseline             | ➖ baseline          | ➖ baseline                                  | ➖ baseline          | ➖ baseline          | ➖ baseline    | ➖ baseline     | ➖ baseline          | ➖ baseline          | ➖ baseline         | satisfiable       | none             | ➖ baseline                   |
-| **Base: an unsatisfiable pair of bounds on one column.**                                                        |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x > 5 AND x < 3`                                                                                               | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ✅ optimal      | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, syntax: decided without knowing what the columns hold.**                                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `p AND NOT p`                                                                                                   | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ plain, 🟡 indexed | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, substitution: t = c put in place of t in the other atoms, then folded.**                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x = 1 AND x <> 1`                                                                                              | ✅ optimal              | 🟡 run time          | ✅ optimal        | ✅ optimal              | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `x % 2 = 0 AND x % 2 = 1`                                                                                       | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `s = '12' AND s = '13'`                                                                                         | ✅ optimal              | 🟡 run time          | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `s = '12' AND s LIKE '%3%'`                                                                                     | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `x = 3 AND x % 2 = 0`                                                                                           | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `s = '12' AND lower(s) = 'ab'`                                                                                  | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, column equality: x = y lets facts about one column apply to the other.**                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x = y AND x % 2 = 0 AND y % 2 = 1`                                                                             | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, one column against constants: IN lists and integers, beside the base probe's interval.**              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x IN (1, 2) AND x IN (3, 4)`                                                                                   | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `x > 1 AND x < 2`                                                                                               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed                         | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ plain, 🟡 indexed | ✅ optimal           | 🟡 run time         | unsatisfiable     | none             | ✅ optimal                    |
-| `x IN (0, 1) AND y IN (0, 1) AND z IN (0, 1) AND x <> y AN...`                                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, differences between columns, with no constant to anchor them.**                                       |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x < y AND y < x`                                                                                               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `x <= y - 3 AND y <= x`                                                                                         | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, linear arithmetic: sums over several columns.**                                                       |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x + y > 10 AND x < 2 AND y < 2`                                                                                | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `2 * x = 3`                                                                                                     | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `x + y = 1 AND x - y = 0`                                                                                       | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, strings: LIKE prefixes and substrings.**                                                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `s LIKE '1%' AND s LIKE '2%'`                                                                                   | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `s LIKE '%123%' AND NOT s LIKE '%12%'`                                                                          | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| **Theory, functions: what a function can return.**                                                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `lower(s) = 'ABC'`                                                                                              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| **Width: how many atoms the contradiction needs together.**                                                     |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x > y AND y > 5 AND x < 3`                                                                                     | ✅ optimal              | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `x > y AND y > z AND z > 5 AND x < 3`                                                                           | ✅ optimal              | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `x < y AND y < z AND z < x`                                                                                     | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| **Form: where the contradiction sits in the boolean structure.**                                                |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `(x > 5 AND x < 3) OR id = 7`                                                                                   | ❌ missed               | ❌ plain, ✅ indexed | ❌ missed         | ✅ optimal              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `(x = 1 AND x = 2) OR id = 7`                                                                                   | ❌ missed               | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `(p AND NOT p) OR id = 7`                                                                                       | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `x >= 10 AND (x < 3 OR x < 7)`                                                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ✅ optimal      | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1`                                                             | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ✅ optimal           | ❌ missed            | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| **Nulls: n is NULL on every tenth row, and the other columns are NOT NULL.**                                    |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `n > 5 AND n < 3`                                                                                               | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `n > 5 OR n <= 5`                                                                                               | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
-| `NOT (n = 1) OR n = 1`                                                                                          | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ⛔ wrong count      | satisfiable       | none             | ✅ optimal                    |
-| `n IS NULL OR n IS NOT NULL`                                                                                    | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ✅ optimal           | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
-| `n <> n`                                                                                                        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `n = 1 AND n IS NULL`                                                                                           | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ❌ missed            | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `x NOT IN (1, NULL)`                                                                                            | ❌ missed               | ❌ missed            | ✅ optimal        | ⛔ wrong count          | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | n/a                  | ❌ missed            | ⛔ wrong count      | unsatisfiable     | none             | ✅ optimal                    |
-| **Premise: x is NOT NULL with CHECK (x >= 0), and s has CHECK (length(s) <= 5), where the engine accepts one.** |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x IS NULL`                                                                                                     | ✅ optimal              | 🟡 run time          | ✅ optimal        | 🟡 run time             | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | n/a                  | ✅ optimal           | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `x < 0`                                                                                                         | ✅ optimal (statistics) | ❌ missed            | n/a               | ✅ optimal (statistics) | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | n/a            | n/a             | n/a                  | ❌ plain, 🟡 indexed | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `x < 0 OR id = 7`                                                                                               | ❌ missed               | ❌ plain, ✅ indexed | n/a               | ❌ missed               | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | n/a            | n/a             | n/a                  | ❌ plain, ✅ indexed | n/a                 | satisfiable       | 1                | ✅ optimal                    |
-| `length(s) > 5`                                                                                                 | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed               | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `x >= 0 AND id = 7`                                                                                             | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed               | ❌ missed            | ❌ missed                                    | ➖ not shown         | ➖ not shown         | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 1                | ✅ optimal                    |
-| **Verdict: what the rewrite should produce, beside the base probe's unsatisfiable.**                            |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x > 5 OR x <= 5`                                                                                               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
-| `x > 5 AND x > 3`                                                                                               | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 1                | ✅ optimal                    |
-| `s LIKE '%123%' AND s LIKE '%12%'`                                                                              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
-| `s LIKE '%12%' AND s LIKE '%12%'`                                                                               | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `s LIKE '%99%' OR s LIKE '%99%'`                                                                                | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')`                                                           | ❌ missed               | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ✅ optimal           | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
-| `x = 1 OR (x = 1 AND s LIKE '%99%')`                                                                            | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ missed            | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')`                                                        | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
-| `(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')`                                                        | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
-| `(p AND q) OR (NOT p AND r) OR (q AND r)`                                                                       | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
-| `x = 0 OR x = 6 OR x = 12 OR x = 18`                                                                            | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
-| **Controls: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.**     |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x >= 0 AND y >= 1`                                                                                             | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 1                | ✅ optimal                    |
-| `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 24               | ✅ optimal                    |
-| `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 120              | ✅ optimal                    |
-| **Atoms: the same shapes with more atoms.**                                                                     |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
-| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 7                | ✅ optimal                    |
-| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 31               | ✅ optimal                    |
-| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 127              | ✅ optimal                    |
-| **Optimal, of the probes judged**                                                                               | 29 of 57                | 7 of 57              | 25 of 52          | 23 of 57                | 14 of 57             | 25 of 57                                     | 21 of 56             | 20 of 56             | 30 of 52       | 23 of 52        | 19 of 50             | 31 of 57             | 25 of 51            |                   |                  | 57 of 57                      |
+**Calibration: one row by primary key, the work a folded contradiction should cost.**
+
+| Engine                                       | `id = 7`    |
+|----------------------------------------------|-------------|
+| Calcite 1.42.0                               | ➖          |
+| CockroachDB 26.4.2                           | ➖          |
+| DuckDB 2.0.1                                 | ➖          |
+| Elasticsearch 9.6.0                          | ➖          |
+| DataFusion 56.0.0                            | ➖          |
+| Hyper 0.0.27579                              | ➖          |
+| PostgreSQL 19.0 with constraint_exclusion on | ➖          |
+| ClickHouse 26.11.16.15                       | ➖          |
+| MongoDB 9.0.9                                | ➖          |
+| MySQL 26.10.0                                | ➖          |
+| MariaDB 13.1.2                               | ➖          |
+| PostgreSQL 19.0                              | ➖          |
+| SQLite 3.55.0                                | ➖          |
+| Reference (online) against Z3                | ➖          |
+| Reference verdict                            | satisfiable |
+| Redundant leaves                             | none        |
+
+**Base: an unsatisfiable pair of bounds on one column.**
+
+| Engine                                       | `x > 5 AND x < 3` |
+|----------------------------------------------|-------------------|
+| Calcite 1.42.0                               | ✅                |
+| CockroachDB 26.4.2                           | ✅                |
+| DuckDB 2.0.1                                 | ✅                |
+| Elasticsearch 9.6.0                          | ✅                |
+| DataFusion 56.0.0                            | ✅                |
+| Hyper 0.0.27579                              | ✅                |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                |
+| ClickHouse 26.11.16.15                       | ✅                |
+| MongoDB 9.0.9                                | ❌/✅             |
+| MySQL 26.10.0                                | ❌/✅             |
+| MariaDB 13.1.2                               | ❌/✅             |
+| PostgreSQL 19.0                              | ❌/🟡             |
+| SQLite 3.55.0                                | ❌                |
+| Reference (online) against Z3                | ✅                |
+| Reference verdict                            | unsatisfiable     |
+| Redundant leaves                             | none              |
+
+**Theory, syntax: decided without knowing what the columns hold.**
+
+| Engine                                       | `p AND NOT p` |
+|----------------------------------------------|---------------|
+| Calcite 1.42.0                               | ✅            |
+| CockroachDB 26.4.2                           | ✅            |
+| DuckDB 2.0.1                                 | ❌            |
+| Elasticsearch 9.6.0                          | ✅            |
+| DataFusion 56.0.0                            | ✅            |
+| Hyper 0.0.27579                              | ❌            |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅            |
+| ClickHouse 26.11.16.15                       | ❌            |
+| MongoDB 9.0.9                                | ✅            |
+| MySQL 26.10.0                                | ✅            |
+| MariaDB 13.1.2                               | ✅            |
+| PostgreSQL 19.0                              | ❌/🟡         |
+| SQLite 3.55.0                                | ❌            |
+| Reference (online) against Z3                | ✅            |
+| Reference verdict                            | unsatisfiable |
+| Redundant leaves                             | none          |
+
+**Theory, substitution: t = c put in place of t in the other atoms, then folded.**
+
+| Engine                                       | `x = 1 AND x <> 1` | `x % 2 = 0 AND x % 2 = 1` | `s = '12' AND s = '13'` | `s = '12' AND s LIKE '%3%'` | `x = 3 AND x % 2 = 0` | `s = '12' AND lower(s) = 'ab'` |
+|----------------------------------------------|--------------------|---------------------------|-------------------------|-----------------------------|-----------------------|--------------------------------|
+| Calcite 1.42.0                               | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| CockroachDB 26.4.2                           | ✅                 | ❌                        | ✅                      | ✅                          | ✅                    | ✅                             |
+| DuckDB 2.0.1                                 | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| Elasticsearch 9.6.0                          | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | 🚫                             |
+| DataFusion 56.0.0                            | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| Hyper 0.0.27579                              | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| ClickHouse 26.11.16.15                       | ✅                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| MongoDB 9.0.9                                | ✅                 | ❌                        | ❌                      | ❌                          | ❌                    | ❌                             |
+| MySQL 26.10.0                                | ✅                 | ✅                        | ✅                      | ❌                          | ✅                    | ❌                             |
+| MariaDB 13.1.2                               | ✅                 | ✅                        | ✅                      | ❌                          | ✅                    | ❌                             |
+| PostgreSQL 19.0                              | ❌                 | ✅                        | ✅                      | ❌                          | ❌                    | ❌                             |
+| SQLite 3.55.0                                | 🟡                 | ❌                        | 🟡                      | 🟡                          | 🟡                    | 🟡                             |
+| Reference (online) against Z3                | ✅                 | ✅                        | ✅                      | ✅                          | ✅                    | ✅                             |
+| Reference verdict                            | unsatisfiable      | unsatisfiable             | unsatisfiable           | unsatisfiable               | unsatisfiable         | unsatisfiable                  |
+| Redundant leaves                             | none               | none                      | none                    | none                        | none                  | none                           |
+
+**Theory, column equality: x = y lets facts about one column apply to the other.**
+
+| Engine                                       | `x = y AND x % 2 = 0 AND y % 2 = 1` |
+|----------------------------------------------|-------------------------------------|
+| Calcite 1.42.0                               | ❌                                  |
+| CockroachDB 26.4.2                           | ❌                                  |
+| DuckDB 2.0.1                                 | ✅                                  |
+| Elasticsearch 9.6.0                          | 🚫                                  |
+| DataFusion 56.0.0                            | ❌                                  |
+| Hyper 0.0.27579                              | ❌                                  |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                                  |
+| ClickHouse 26.11.16.15                       | ❌                                  |
+| MongoDB 9.0.9                                | ❌                                  |
+| MySQL 26.10.0                                | ❌                                  |
+| MariaDB 13.1.2                               | ❌                                  |
+| PostgreSQL 19.0                              | ❌                                  |
+| SQLite 3.55.0                                | ❌                                  |
+| Reference (online) against Z3                | ✅                                  |
+| Reference verdict                            | unsatisfiable                       |
+| Redundant leaves                             | none                                |
+
+**Theory, one column against constants: IN lists and integers, beside the base probe's interval.**
+
+| Engine                                       | `x IN (1, 2) AND x IN (3, 4)` | `x > 1 AND x < 2` | `x IN (0, 1) AND y IN (0, 1) AND z IN (0, 1) AND x <> y AN...` |
+|----------------------------------------------|-------------------------------|-------------------|----------------------------------------------------------------|
+| Calcite 1.42.0                               | ✅                            | ❌                | ❌                                                             |
+| CockroachDB 26.4.2                           | ✅                            | ✅                | ❌                                                             |
+| DuckDB 2.0.1                                 | ❌                            | ❌                | ❌                                                             |
+| Elasticsearch 9.6.0                          | ❌                            | 🟡                | 🚫                                                             |
+| DataFusion 56.0.0                            | ✅                            | ❌                | ❌                                                             |
+| Hyper 0.0.27579                              | ❌                            | ❌                | ❌                                                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                            | ❌/🟡             | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ❌                            | ❌                | ❌                                                             |
+| MongoDB 9.0.9                                | ❌/✅                         | ❌/🟡             | ❌                                                             |
+| MySQL 26.10.0                                | ❌/✅                         | ❌/🟡             | ❌                                                             |
+| MariaDB 13.1.2                               | ❌/✅                         | ❌/🟡             | ❌                                                             |
+| PostgreSQL 19.0                              | ❌/🟡                         | ❌/🟡             | ❌                                                             |
+| SQLite 3.55.0                                | ❌                            | ❌                | ❌                                                             |
+| Reference (online) against Z3                | ✅                            | ✅                | ✅                                                             |
+| Reference verdict                            | unsatisfiable                 | unsatisfiable     | unsatisfiable                                                  |
+| Redundant leaves                             | none                          | none              | none                                                           |
+
+**Theory, differences between columns, with no constant to anchor them.**
+
+| Engine                                       | `x < y AND y < x` | `x <= y - 3 AND y <= x` |
+|----------------------------------------------|-------------------|-------------------------|
+| Calcite 1.42.0                               | ❌                | ❌                      |
+| CockroachDB 26.4.2                           | ❌                | ❌                      |
+| DuckDB 2.0.1                                 | ❌                | ❌                      |
+| Elasticsearch 9.6.0                          | 🚫                | 🚫                      |
+| DataFusion 56.0.0                            | ❌                | ❌                      |
+| Hyper 0.0.27579                              | ❌                | ❌                      |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                | ❌                      |
+| ClickHouse 26.11.16.15                       | ❌                | ❌                      |
+| MongoDB 9.0.9                                | ❌                | ❌                      |
+| MySQL 26.10.0                                | ❌                | ❌                      |
+| MariaDB 13.1.2                               | ❌                | ❌                      |
+| PostgreSQL 19.0                              | ❌                | ❌                      |
+| SQLite 3.55.0                                | ❌                | ❌                      |
+| Reference (online) against Z3                | ✅                | ✅                      |
+| Reference verdict                            | unsatisfiable     | unsatisfiable           |
+| Redundant leaves                             | none              | none                    |
+
+**Theory, linear arithmetic: sums over several columns.**
+
+| Engine                                       | `x + y > 10 AND x < 2 AND y < 2` | `2 * x = 3`   | `x + y = 1 AND x - y = 0` |
+|----------------------------------------------|----------------------------------|---------------|---------------------------|
+| Calcite 1.42.0                               | ❌                               | ❌            | ❌                        |
+| CockroachDB 26.4.2                           | ❌                               | ❌            | ❌                        |
+| DuckDB 2.0.1                                 | ✅                               | ✅            | ❌                        |
+| Elasticsearch 9.6.0                          | ❌                               | ❌            | ❌                        |
+| DataFusion 56.0.0                            | ❌                               | ❌            | ❌                        |
+| Hyper 0.0.27579                              | ❌                               | ❌            | ❌                        |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                               | ❌            | ❌                        |
+| ClickHouse 26.11.16.15                       | ❌                               | ❌            | ❌                        |
+| MongoDB 9.0.9                                | ❌                               | ❌            | ❌                        |
+| MySQL 26.10.0                                | ❌                               | ❌            | ❌                        |
+| MariaDB 13.1.2                               | ❌                               | ❌            | ❌                        |
+| PostgreSQL 19.0                              | ❌                               | ❌            | ❌                        |
+| SQLite 3.55.0                                | ❌                               | ❌            | ❌                        |
+| Reference (online) against Z3                | ✅                               | ✅            | ✅                        |
+| Reference verdict                            | unsatisfiable                    | unsatisfiable | unsatisfiable             |
+| Redundant leaves                             | none                             | none          | none                      |
+
+**Theory, strings: LIKE prefixes and substrings.**
+
+| Engine                                       | `s LIKE '1%' AND s LIKE '2%'` | `s LIKE '%123%' AND NOT s LIKE '%12%'` |
+|----------------------------------------------|-------------------------------|----------------------------------------|
+| Calcite 1.42.0                               | ❌                            | ❌                                     |
+| CockroachDB 26.4.2                           | ✅                            | ❌                                     |
+| DuckDB 2.0.1                                 | ❌                            | ❌                                     |
+| Elasticsearch 9.6.0                          | ❌                            | ❌                                     |
+| DataFusion 56.0.0                            | ❌                            | ❌                                     |
+| Hyper 0.0.27579                              | ❌                            | ❌                                     |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                            | ❌                                     |
+| ClickHouse 26.11.16.15                       | ❌                            | ❌                                     |
+| MongoDB 9.0.9                                | ❌                            | ❌                                     |
+| MySQL 26.10.0                                | ❌                            | ❌                                     |
+| MariaDB 13.1.2                               | ❌                            | ❌                                     |
+| PostgreSQL 19.0                              | ❌                            | ❌                                     |
+| SQLite 3.55.0                                | ❌                            | ❌                                     |
+| Reference (online) against Z3                | ✅                            | ✅                                     |
+| Reference verdict                            | unsatisfiable                 | unsatisfiable                          |
+| Redundant leaves                             | none                          | none                                   |
+
+**Theory, functions: what a function can return.**
+
+| Engine                                       | `lower(s) = 'ABC'` |
+|----------------------------------------------|--------------------|
+| Calcite 1.42.0                               | ❌                 |
+| CockroachDB 26.4.2                           | ❌                 |
+| DuckDB 2.0.1                                 | ❌                 |
+| Elasticsearch 9.6.0                          | 🚫                 |
+| DataFusion 56.0.0                            | ❌                 |
+| Hyper 0.0.27579                              | ❌                 |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                 |
+| ClickHouse 26.11.16.15                       | ❌                 |
+| MongoDB 9.0.9                                | ❌                 |
+| MySQL 26.10.0                                | ❌                 |
+| MariaDB 13.1.2                               | ❌                 |
+| PostgreSQL 19.0                              | ❌                 |
+| SQLite 3.55.0                                | ❌                 |
+| Reference (online) against Z3                | ✅                 |
+| Reference verdict                            | unsatisfiable      |
+| Redundant leaves                             | none               |
+
+**Width: how many atoms the contradiction needs together.**
+
+| Engine                                       | `x > y AND y > 5 AND x < 3` | `x > y AND y > z AND z > 5 AND x < 3` | `x < y AND y < z AND z < x` |
+|----------------------------------------------|-----------------------------|---------------------------------------|-----------------------------|
+| Calcite 1.42.0                               | ❌                          | ❌                                    | ❌                          |
+| CockroachDB 26.4.2                           | ❌                          | ❌                                    | ❌                          |
+| DuckDB 2.0.1                                 | ✅                          | ✅                                    | ❌                          |
+| Elasticsearch 9.6.0                          | ❌                          | 🚫                                    | 🚫                          |
+| DataFusion 56.0.0                            | ❌                          | ❌                                    | ❌                          |
+| Hyper 0.0.27579                              | ❌                          | ❌                                    | ❌                          |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                          | ❌                                    | ❌                          |
+| ClickHouse 26.11.16.15                       | ✅                          | ✅                                    | ❌                          |
+| MongoDB 9.0.9                                | ❌                          | ❌                                    | ❌                          |
+| MySQL 26.10.0                                | ❌                          | ❌                                    | ❌                          |
+| MariaDB 13.1.2                               | ❌                          | ❌                                    | ❌                          |
+| PostgreSQL 19.0                              | ❌                          | ❌                                    | ❌                          |
+| SQLite 3.55.0                                | ❌                          | ❌                                    | ❌                          |
+| Reference (online) against Z3                | ✅                          | ✅                                    | ✅                          |
+| Reference verdict                            | unsatisfiable               | unsatisfiable                         | unsatisfiable               |
+| Redundant leaves                             | none                        | none                                  | none                        |
+
+**Form: where the contradiction sits in the boolean structure.**
+
+| Engine                                       | `(x > 5 AND x < 3) OR id = 7` | `(x = 1 AND x = 2) OR id = 7` | `(p AND NOT p) OR id = 7` | `x >= 10 AND (x < 3 OR x < 7)` | `(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1` |
+|----------------------------------------------|-------------------------------|-------------------------------|---------------------------|--------------------------------|-----------------------------------------------------|
+| Calcite 1.42.0                               | ❌                            | ❌                            | ❌                        | ✅                             | ✅                                                  |
+| CockroachDB 26.4.2                           | ❌/✅                         | ❌/✅                         | ❌/✅                     | ✅                             | ❌                                                  |
+| DuckDB 2.0.1                                 | ❌                            | ❌                            | ❌                        | ✅                             | ❌                                                  |
+| Elasticsearch 9.6.0                          | ✅                            | ✅                            | ✅                        | ✅                             | ✅                                                  |
+| DataFusion 56.0.0                            | ❌                            | ❌                            | ❌                        | ✅                             | ✅                                                  |
+| Hyper 0.0.27579                              | ❌                            | ❌                            | ❌                        | ✅                             | ❌                                                  |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌/✅                         | ❌/✅                         | ❌/✅                     | ✅                             | ❌                                                  |
+| ClickHouse 26.11.16.15                       | ✅                            | ✅                            | ❌                        | ❌                             | ❌                                                  |
+| MongoDB 9.0.9                                | ❌/✅                         | ❌/✅                         | ✅                        | ❌/✅                          | ✅                                                  |
+| MySQL 26.10.0                                | ❌/✅                         | ✅                            | ✅                        | ❌/✅                          | ❌                                                  |
+| MariaDB 13.1.2                               | ❌/✅                         | ✅                            | ✅                        | ❌/✅                          | ❌                                                  |
+| PostgreSQL 19.0                              | ❌/✅                         | ❌/✅                         | ❌/✅                     | ❌/🟡                          | ❌                                                  |
+| SQLite 3.55.0                                | ❌/✅                         | ❌                            | ❌                        | ❌                             | ❌                                                  |
+| Reference (online) against Z3                | ✅                            | ✅                            | ✅                        | ✅                             | ✅                                                  |
+| Reference verdict                            | satisfiable                   | satisfiable                   | satisfiable               | unsatisfiable                  | unsatisfiable                                       |
+| Redundant leaves                             | 2                             | 2                             | 2                         | none                           | none                                                |
+
+**Nulls: n is NULL on every tenth row, and the other columns are NOT NULL.**
+
+| Engine                                       | `n > 5 AND n < 3` | `n > 5 OR n <= 5` | `NOT (n = 1) OR n = 1` | `n IS NULL OR n IS NOT NULL` | `n <> n`      | `n = 1 AND n IS NULL` | `x NOT IN (1, NULL)` |
+|----------------------------------------------|-------------------|-------------------|------------------------|------------------------------|---------------|-----------------------|----------------------|
+| Calcite 1.42.0                               | ✅                | ✅                | ✅                     | ✅                           | ✅            | ✅                    | ✅                   |
+| CockroachDB 26.4.2                           | ✅                | ✅                | ✅                     | ❌                           | ✅            | ✅                    | ❌                   |
+| DuckDB 2.0.1                                 | ✅                | ✅                | ✅                     | ❌                           | ❌            | ❌                    | ❌                   |
+| Elasticsearch 9.6.0                          | ✅                | ✅                | ⛔                     | ❌                           | 🚫            | ✅                    | ⛔                   |
+| DataFusion 56.0.0                            | ✅                | ✅                | ✅                     | ❌                           | ❌            | ❌                    | ✅                   |
+| Hyper 0.0.27579                              | ❌                | ✅                | ✅                     | ❌                           | ✅            | ❌                    | ✅                   |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                | ✅                | ✅                     | ❌                           | ❌            | ✅                    | ✅                   |
+| ClickHouse 26.11.16.15                       | ❌                | ✅                | ✅                     | ❌                           | ❌            | ❌                    | ⛔                   |
+| MongoDB 9.0.9                                | ❌                | ✅                | ✅                     | ✅                           | ❌            | ❌                    | n/a                  |
+| MySQL 26.10.0                                | ❌                | ✅                | ✅                     | ❌                           | ✅            | ✅                    | ❌                   |
+| MariaDB 13.1.2                               | ❌                | ✅                | ✅                     | ❌                           | ✅            | ✅                    | ❌                   |
+| PostgreSQL 19.0                              | ❌                | ✅                | ✅                     | ❌                           | ❌            | ❌                    | ❌                   |
+| SQLite 3.55.0                                | ❌                | ✅                | ✅                     | ❌                           | ❌            | 🟡                    | ❌                   |
+| Reference (online) against Z3                | ✅                | ✅                | ✅                     | ✅                           | ✅            | ✅                    | ✅                   |
+| Reference verdict                            | unsatisfiable     | satisfiable       | satisfiable            | valid                        | unsatisfiable | unsatisfiable         | unsatisfiable        |
+| Redundant leaves                             | none              | none              | none                   | none                         | none          | none                  | none                 |
+
+**Premise: x is NOT NULL with CHECK (x >= 0), and s has CHECK (length(s) <= 5), where the engine accepts one.**
+
+| Engine                                       | `x IS NULL`   | `x < 0`       | `x < 0 OR id = 7` | `length(s) > 5` | `x >= 0 AND id = 7` |
+|----------------------------------------------|---------------|---------------|-------------------|-----------------|---------------------|
+| Calcite 1.42.0                               | ✅            | n/a           | n/a               | n/a             | n/a                 |
+| CockroachDB 26.4.2                           | ✅            | ❌/🟡         | ❌/✅             | ❌              | ❌                  |
+| DuckDB 2.0.1                                 | ✅            | ✅ stats      | ❌                | ✅ stats        | ✅ stats            |
+| Elasticsearch 9.6.0                          | n/a           | n/a           | n/a               | n/a             | n/a                 |
+| DataFusion 56.0.0                            | ✅            | n/a           | n/a               | n/a             | n/a                 |
+| Hyper 0.0.27579                              | ✅            | n/a           | n/a               | n/a             | n/a                 |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅            | ✅            | ❌/✅             | ✅              | ❌                  |
+| ClickHouse 26.11.16.15                       | 🟡            | ✅ stats      | ❌                | ❌              | ❌                  |
+| MongoDB 9.0.9                                | n/a           | n/a           | n/a               | n/a             | n/a                 |
+| MySQL 26.10.0                                | ✅            | ❌/🟡         | ❌/✅             | ❌              | ➖                  |
+| MariaDB 13.1.2                               | ✅            | ❌/🟡         | ❌/✅             | ❌              | ➖                  |
+| PostgreSQL 19.0                              | ✅            | ❌/🟡         | ❌/✅             | ❌              | ❌                  |
+| SQLite 3.55.0                                | 🟡            | ❌            | ❌/✅             | ❌              | ❌                  |
+| Reference (online) against Z3                | ✅            | ✅            | ✅                | ✅              | ✅                  |
+| Reference verdict                            | unsatisfiable | unsatisfiable | satisfiable       | unsatisfiable   | satisfiable         |
+| Redundant leaves                             | none          | none          | 1                 | none            | 1                   |
+
+**Verdict: what the rewrite should produce, beside the base probe's unsatisfiable.**
+
+| Engine                                       | `x > 5 OR x <= 5` | `x > 5 AND x > 3` | `s LIKE '%123%' AND s LIKE '%12%'` | `s LIKE '%12%' AND s LIKE '%12%'` | `s LIKE '%99%' OR s LIKE '%99%'` | `x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')` | `x = 1 OR (x = 1 AND s LIKE '%99%')` | `(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')` | `(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')` | `(p AND q) OR (NOT p AND r) OR (q AND r)` | `x = 0 OR x = 6 OR x = 12 OR x = 18` |
+|----------------------------------------------|-------------------|-------------------|------------------------------------|-----------------------------------|----------------------------------|-------------------------------------------------------|--------------------------------------|----------------------------------------------------------|----------------------------------------------------------|-------------------------------------------|--------------------------------------|
+| Calcite 1.42.0                               | ✅                | ✅                | ❌                                 | ✅                                | ✅                               | ✅                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| CockroachDB 26.4.2                           | ❌                | ❌/✅             | ❌                                 | ✅                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| DuckDB 2.0.1                                 | ❌                | ✅                | ❌                                 | ❌                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| Elasticsearch 9.6.0                          | ❌                | ✅                | ❌                                 | ✅                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| DataFusion 56.0.0                            | ❌                | ✅                | ❌                                 | ✅                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| Hyper 0.0.27579                              | ✅                | ✅                | ❌                                 | ✅                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                | ❌                | ❌                                 | ❌                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| ClickHouse 26.11.16.15                       | ❌                | ✅                | ❌                                 | ❌                                | ✅                               | ✅                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| MongoDB 9.0.9                                | ❌                | ❌                | ❌                                 | ✅                                | ✅                               | ✅                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| MySQL 26.10.0                                | ❌                | ❌                | ❌                                 | ❌                                | ❌                               | ❌                                                    | ❌/✅                                | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| MariaDB 13.1.2                               | ❌                | ❌                | ❌                                 | ❌                                | ❌                               | ❌                                                    | ❌                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| PostgreSQL 19.0                              | ❌                | ❌                | ❌                                 | ❌                                | ✅                               | ❌                                                    | ✅                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| SQLite 3.55.0                                | ❌                | ❌                | ❌                                 | ❌                                | ❌                               | ❌                                                    | ❌                                   | ✅                                                       | ✅                                                       | ❌                                        | ✅                                   |
+| Reference (online) against Z3                | ✅                | ✅                | ✅                                 | ✅                                | ✅                               | ✅                                                    | ✅                                   | ✅                                                       | ✅                                                       | ✅                                        | ✅                                   |
+| Reference verdict                            | valid             | satisfiable       | satisfiable                        | satisfiable                       | satisfiable                      | satisfiable                                           | satisfiable                          | satisfiable                                              | satisfiable                                              | satisfiable                               | satisfiable                          |
+| Redundant leaves                             | none              | 1                 | 1                                  | 2                                 | 2                                | 2                                                     | 2                                    | none                                                     | none                                                     | 2                                         | none                                 |
+
+**Controls: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.**
+
+| Engine                                       | `x >= 0 AND y >= 1` | `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...` | `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...` |
+|----------------------------------------------|---------------------|----------------------------------------------------------------|----------------------------------------------------------------|
+| Calcite 1.42.0                               | n/a                 | ✅                                                             | ✅                                                             |
+| CockroachDB 26.4.2                           | ❌                  | ❌                                                             | ❌                                                             |
+| DuckDB 2.0.1                                 | ✅ stats            | ✅                                                             | ✅                                                             |
+| Elasticsearch 9.6.0                          | n/a                 | ✅                                                             | ✅                                                             |
+| DataFusion 56.0.0                            | n/a                 | ✅                                                             | ✅                                                             |
+| Hyper 0.0.27579                              | n/a                 | ✅                                                             | ✅                                                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                  | ❌                                                             | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ❌                  | ✅                                                             | ✅                                                             |
+| MongoDB 9.0.9                                | n/a                 | ❌                                                             | ❌                                                             |
+| MySQL 26.10.0                                | ❌                  | ❌                                                             | ❌                                                             |
+| MariaDB 13.1.2                               | ❌                  | ❌                                                             | ❌                                                             |
+| PostgreSQL 19.0                              | ❌                  | ❌                                                             | ❌                                                             |
+| SQLite 3.55.0                                | ❌                  | ❌                                                             | ❌                                                             |
+| Reference (online) against Z3                | ✅                  | ✅                                                             | ✅                                                             |
+| Reference verdict                            | satisfiable         | satisfiable                                                    | satisfiable                                                    |
+| Redundant leaves                             | 1                   | 24                                                             | 120                                                            |
+
+**Atoms: the same shapes with more atoms.**
+
+| Engine                                       | `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...` | `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...` | `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...` |
+|----------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|
+| Calcite 1.42.0                               | ✅                                                             | ✅                                                             | ✅                                                             |
+| CockroachDB 26.4.2                           | ❌/✅                                                          | ❌/✅                                                          | ❌/✅                                                          |
+| DuckDB 2.0.1                                 | ✅                                                             | ✅                                                             | ✅                                                             |
+| Elasticsearch 9.6.0                          | ✅                                                             | ✅                                                             | ✅                                                             |
+| DataFusion 56.0.0                            | ✅                                                             | ✅                                                             | ✅                                                             |
+| Hyper 0.0.27579                              | ✅                                                             | ✅                                                             | ✅                                                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                                                             | ❌                                                             | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ✅                                                             | ✅                                                             | ✅                                                             |
+| MongoDB 9.0.9                                | ❌                                                             | ❌                                                             | ❌                                                             |
+| MySQL 26.10.0                                | ❌                                                             | ❌                                                             | ❌                                                             |
+| MariaDB 13.1.2                               | ❌                                                             | ❌                                                             | ❌                                                             |
+| PostgreSQL 19.0                              | ❌                                                             | ❌                                                             | ❌                                                             |
+| SQLite 3.55.0                                | ❌                                                             | ❌                                                             | ❌                                                             |
+| Reference (online) against Z3                | ✅                                                             | ✅                                                             | ✅                                                             |
+| Reference verdict                            | satisfiable                                                    | satisfiable                                                    | satisfiable                                                    |
+| Redundant leaves                             | 7                                                              | 31                                                             | 127                                                            |
+
+**Optimal, of the probes judged**
+
+| Engine                                       | Optimal         |
+|----------------------------------------------|-----------------|
+| Calcite 1.42.0                               | 30 of 52 (58%)  |
+| CockroachDB 26.4.2                           | 31 of 57 (54%)  |
+| DuckDB 2.0.1                                 | 29 of 57 (51%)  |
+| Elasticsearch 9.6.0                          | 25 of 51 (49%)  |
+| DataFusion 56.0.0                            | 25 of 52 (48%)  |
+| Hyper 0.0.27579                              | 23 of 52 (44%)  |
+| PostgreSQL 19.0 with constraint_exclusion on | 25 of 57 (44%)  |
+| ClickHouse 26.11.16.15                       | 23 of 57 (40%)  |
+| MongoDB 9.0.9                                | 19 of 50 (38%)  |
+| MySQL 26.10.0                                | 21 of 56 (38%)  |
+| MariaDB 13.1.2                               | 20 of 56 (36%)  |
+| PostgreSQL 19.0                              | 14 of 57 (25%)  |
+| SQLite 3.55.0                                | 7 of 57 (12%)   |
+| Reference (online)                           | 57 of 57 (100%) |
 
 What the table shows:
 
@@ -426,92 +751,350 @@ PROBES=composed.sql DELPHI=./delphi results/run.sh results/2026-12-13/composed d
 python results/table.py results/2026-12-13/composed composed.sql
 ```
 
-| Probe                                                          | DuckDB 2.0.1            | SQLite 3.55.0        | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0      | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0        | MariaDB 13.1.2       | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9        | CockroachDB 26.4.2   | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves | Reference (online) against Z3 |
-|----------------------------------------------------------------|-------------------------|----------------------|-------------------|------------------------|----------------------|----------------------------------------------|----------------------|----------------------|----------------|-----------------|----------------------|----------------------|---------------------|-------------------|------------------|-------------------------------|
-| `x > 5 AND x < 3`                                              | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal             | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ✅ optimal      | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `(x > 5 OR id = 7) AND (x < 3 OR id = 7)`                      | ❌ missed               | ❌ plain, ✅ indexed | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `x > 1 AND x < 2`                                              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed                         | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ plain, 🟡 indexed | ✅ optimal           | 🟡 run time         | unsatisfiable     | none             | ✅ optimal                    |
-| `(x > 1 OR id = 7) AND (x < 2 OR id = 7)`                      | ❌ missed               | ❌ plain, ✅ indexed | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `(x IN (1, 2) AND x IN (3, 4)) AND y >= 0`                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4)))`                 | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `NOT (NOT (x = 1) OR NOT (x <> 1))`                            | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `(n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7)`  | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 3                | ✅ optimal                    |
-| `(n < y AND y < n) OR id = 7`                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
-| `(x < y OR id = 7) AND (y < x OR id = 7)`                      | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
-| `(n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0`      | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1))`                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `(x + y = 1 AND x - y = 0) AND y >= 0`                         | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `(x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7)`              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
-| `(s LIKE '1%' AND s LIKE '2%') AND y >= 0`                     | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `(s LIKE '1%' AND s LIKE '2%') OR id = 7`                      | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%'))`                 | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `(s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7)`          | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `p AND (NOT p OR length(s) > 5)`                               | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `(p AND NOT p) AND y >= 0`                                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `(p AND NOT p) OR id = 7`                                      | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `(p OR id = 7) AND (NOT p OR id = 7)`                          | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
-| `x > 5 AND x > 3`                                              | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal             | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 1                | ✅ optimal                    |
-| `NOT (NOT (x > 5) OR NOT (x > 3))`                             | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 1                | ✅ optimal                    |
-| `n > 5 OR n <= 5`                                              | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal             | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
-| `(x > 5 OR x <= 5) OR id = 7`                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
-| `((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0`  | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `((w > 1) AND x = w AND x < 2) AND y >= 0`                     | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR i...` | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
-| `(w = 1) AND x = w AND x <> 1`                                 | ✅ optimal              | ❌ missed            | ❌ missed         | ✅ optimal             | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `(w < y) AND x = w AND y < x`                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `(w % 2 = 0) AND x = w AND x % 2 = 1`                          | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) ...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 4                | ✅ optimal                    |
-| `NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5)`     | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `NOT (NOT (NOT (NOT (p))) OR NOT (NOT p))`                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `((w > 5) AND x = w AND x > 3) OR id = 7`                      | n/a                     | n/a                  | n/a               | n/a                    | n/a                  | n/a                                          | n/a                  | n/a                  | n/a            | n/a             | n/a                  | n/a                  | 🚫 rejected         | satisfiable       | 1                | ✅ optimal                    |
-| `((x + 0) > 5 OR x <= 5) AND y >= 0`                           | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
-| `NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3))`           | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `(((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 4                | ✅ optimal                    |
-| `((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `(((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0`              | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `(((w + 0) < y) AND x = w AND y < x) AND y >= 0`               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `(((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7`        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
-| `NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0))`   | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `(((w + 0) > 5) AND n = w OR id = 7) AND (n > 3 OR id = 7)`    | ❌ missed               | ✅ optimal           | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
-| `NOT (NOT (NOT ((x + 0) <= 5)) AND NOT (x <= 5))`              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
-| `((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7`         | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ missed            | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
-| `NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2))`    | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4))...` | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | 🚫 rejected          | ❌ plain, ✅ indexed | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
-| `((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7`        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ plain, ✅ indexed | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
-| `NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x ...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
-| `((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2...` | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
-| `(NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0`             | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `((NOT ((w + 0) <= 5)) AND x = w AND x > 3) AND y >= 0`        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 1                | ✅ optimal                    |
-| **Optimal, of the probes judged**                              | 10 of 53                | 4 of 53              | 10 of 44          | 4 of 53                | 8 of 53              | 15 of 53                                     | 15 of 53             | 15 of 53             | 11 of 44       | 6 of 44         | 13 of 44             | 21 of 53             | 14 of 45            |                   |                  | 54 of 54                      |
+**Seed: interval**
 
-Probes planned optimally, by value of each axis:
+| Engine                                       | `x > 5 AND x < 3` | `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` | `((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0` | `NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3))` | `((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7` |
+|----------------------------------------------|-------------------|-------------------------------------------|---------------------------------------------------------------|------------------------------------------------------|--------------------------------------------------------|
+| CockroachDB 26.4.2                           | ✅                | ❌/✅                                     | ❌                                                            | ❌                                                   | ❌                                                     |
+| Elasticsearch 9.6.0                          | ✅                | ✅                                        | n/a                                                           | 🚫                                                   | 🚫                                                     |
+| MongoDB 9.0.9                                | ❌/✅             | ❌/✅                                     | n/a                                                           | ❌                                                   | ❌/✅                                                  |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                | ❌/✅                                     | ❌                                                            | ❌                                                   | ❌/✅                                                  |
+| MySQL 26.10.0                                | ❌/✅             | ❌/✅                                     | ❌                                                            | ❌                                                   | ❌/✅                                                  |
+| MariaDB 13.1.2                               | ❌/✅             | ❌/✅                                     | ❌                                                            | ❌/🟡                                                | ❌/✅                                                  |
+| Calcite 1.42.0                               | ✅                | ❌                                        | n/a                                                           | ❌                                                   | ❌                                                     |
+| DataFusion 56.0.0                            | ✅                | ❌                                        | n/a                                                           | ❌                                                   | ❌                                                     |
+| DuckDB 2.0.1                                 | ✅                | ❌                                        | ✅ stats                                                      | ✅                                                   | ❌                                                     |
+| PostgreSQL 19.0                              | ❌/🟡             | ❌/✅                                     | ❌                                                            | ❌                                                   | ❌/✅                                                  |
+| Hyper 0.0.27579                              | ✅                | ❌                                        | n/a                                                           | ❌                                                   | ❌                                                     |
+| SQLite 3.55.0                                | ❌                | ❌/✅                                     | ❌                                                            | ❌                                                   | ❌                                                     |
+| ClickHouse 26.11.16.15                       | ✅                | ❌                                        | ❌                                                            | ❌                                                   | ❌                                                     |
+| Reference (online) against Z3                | ✅                | ✅                                        | ✅                                                            | ✅                                                   | ✅                                                     |
+| Reference verdict                            | unsatisfiable     | satisfiable                               | unsatisfiable                                                 | unsatisfiable                                        | satisfiable                                            |
+| Redundant leaves                             | none              | 2                                         | none                                                          | none                                                 | 3                                                      |
 
-| Axis value | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 | Reference (online) |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| seed=interval | 3 of 5 | 1 of 5 | 1 of 4 | 1 of 5 | 2 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 1 of 4 | 1 of 4 | 3 of 4 | 2 of 5 | 2 of 4 | 5 of 5 |
-| seed=integer | 0 of 5 | 1 of 5 | 0 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 0 of 4 | 0 of 4 | 1 of 4 | 2 of 5 | 1 of 4 | 5 of 5 |
-| seed=set | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 2 of 5 | 4 of 5 | 4 of 5 | 4 of 5 | 2 of 4 | 0 of 4 | 3 of 4 | 4 of 5 | 0 of 4 | 5 of 5 |
-| seed=substitution | 3 of 5 | 0 of 5 | 1 of 4 | 1 of 5 | 0 of 5 | 2 of 5 | 2 of 5 | 2 of 5 | 1 of 4 | 1 of 4 | 1 of 4 | 4 of 5 | 1 of 4 | 5 of 5 |
-| seed=cycle | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 | 5 of 5 |
-| seed=term-substitution | 1 of 5 | 0 of 5 | 1 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 4 | 1 of 4 | 0 of 4 | 0 of 5 | 1 of 4 | 5 of 5 |
-| seed=linear-int | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 | 5 of 5 |
-| seed=like-prefix | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 5 | 2 of 4 | 5 of 5 |
-| seed=complement | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 1 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 2 of 4 | 0 of 4 | 4 of 4 | 4 of 5 | 4 of 4 | 5 of 5 |
-| seed=implied | 2 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 4 | 2 of 4 | 0 of 4 | 2 of 4 | 2 of 5 | 5 of 5 |
-| seed=valid | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 4 of 4 |
-| form=top | 5 of 11 | 1 of 11 | 3 of 8 | 4 of 11 | 1 of 11 | 3 of 11 | 3 of 11 | 3 of 11 | 3 of 8 | 3 of 8 | 2 of 8 | 5 of 11 | 3 of 8 | 11 of 11 |
-| form=distribute | 0 of 10 | 3 of 10 | 0 of 9 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 9 | 0 of 9 | 4 of 9 | 4 of 10 | 4 of 9 | 10 of 10 |
-| form=conjunct | 2 of 11 | 0 of 11 | 2 of 9 | 0 of 11 | 0 of 11 | 2 of 11 | 2 of 11 | 2 of 11 | 3 of 9 | 0 of 9 | 2 of 9 | 4 of 11 | 1 of 9 | 11 of 11 |
-| form=demorgan | 3 of 11 | 0 of 11 | 5 of 10 | 0 of 11 | 1 of 11 | 4 of 11 | 4 of 11 | 4 of 11 | 5 of 10 | 3 of 10 | 3 of 10 | 5 of 11 | 4 of 10 | 11 of 11 |
-| form=or-arm | 0 of 10 | 0 of 10 | 0 of 8 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 8 | 0 of 8 | 2 of 8 | 3 of 10 | 2 of 9 | 11 of 11 |
-| nulls=no | 8 of 44 | 2 of 44 | 9 of 40 | 3 of 44 | 7 of 44 | 14 of 44 | 14 of 44 | 14 of 44 | 10 of 40 | 5 of 40 | 12 of 40 | 20 of 44 | 13 of 41 | 45 of 45 |
-| nulls=yes | 2 of 9 | 2 of 9 | 1 of 4 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 9 | 1 of 4 | 9 of 9 |
-| premise=none | 9 of 44 | 4 of 44 | 10 of 44 | 4 of 44 | 8 of 44 | 15 of 44 | 15 of 44 | 15 of 44 | 11 of 44 | 6 of 44 | 13 of 44 | 21 of 44 | 14 of 45 | 45 of 45 |
-| premise=check | 1 of 9 | 0 of 9 | none judged | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | none judged | none judged | none judged | 0 of 9 | none judged | 9 of 9 |
-| depth=0 | 5 of 26 | 3 of 26 | 9 of 23 | 3 of 26 | 5 of 26 | 10 of 26 | 10 of 26 | 10 of 26 | 9 of 23 | 6 of 23 | 10 of 23 | 15 of 26 | 13 of 23 | 26 of 26 |
-| depth=1 | 3 of 10 | 0 of 10 | 1 of 7 | 1 of 10 | 1 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 2 of 7 | 0 of 7 | 2 of 7 | 3 of 10 | 1 of 8 | 11 of 11 |
-| depth=2 | 2 of 9 | 1 of 9 | 0 of 7 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 7 | 0 of 7 | 0 of 7 | 1 of 9 | 0 of 7 | 9 of 9 |
-| depth=3 | 0 of 8 | 0 of 8 | 0 of 7 | 0 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 0 of 7 | 0 of 7 | 1 of 7 | 2 of 8 | 0 of 7 | 8 of 8 |
+**Seed: integer**
+
+| Engine                                       | `x > 1 AND x < 2` | `(x > 1 OR id = 7) AND (x < 2 OR id = 7)` | `((w > 1) AND x = w AND x < 2) AND y >= 0` | `(((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR...` | `NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2))` |
+|----------------------------------------------|-------------------|-------------------------------------------|--------------------------------------------|----------------------------------------------------------------|-------------------------------------------------------------|
+| CockroachDB 26.4.2                           | ✅                | ❌/✅                                     | ❌                                         | ❌                                                             | ❌                                                          |
+| Elasticsearch 9.6.0                          | 🟡                | ✅                                        | 🚫                                         | n/a                                                            | 🚫                                                          |
+| MongoDB 9.0.9                                | ❌/🟡             | ❌/✅                                     | ❌                                         | n/a                                                            | ❌                                                          |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌/🟡             | ❌/✅                                     | ❌                                         | ❌                                                             | ❌                                                          |
+| MySQL 26.10.0                                | ❌/🟡             | ❌/✅                                     | ❌/🟡                                      | ❌                                                             | ❌                                                          |
+| MariaDB 13.1.2                               | ❌/🟡             | ❌/✅                                     | ❌/🟡                                      | ❌                                                             | ❌                                                          |
+| Calcite 1.42.0                               | ❌                | ❌                                        | ❌                                         | n/a                                                            | ❌                                                          |
+| DataFusion 56.0.0                            | ❌                | ❌                                        | ❌                                         | n/a                                                            | ❌                                                          |
+| DuckDB 2.0.1                                 | ❌                | ❌                                        | ❌                                         | ❌                                                             | ❌                                                          |
+| PostgreSQL 19.0                              | ❌/🟡             | ❌/✅                                     | ❌                                         | ❌                                                             | ❌                                                          |
+| Hyper 0.0.27579                              | ❌                | ❌                                        | ❌                                         | n/a                                                            | ❌                                                          |
+| SQLite 3.55.0                                | ❌                | ❌/✅                                     | ❌                                         | ❌                                                             | ❌                                                          |
+| ClickHouse 26.11.16.15                       | ❌                | ❌                                        | ❌                                         | ❌                                                             | ❌                                                          |
+| Reference (online) against Z3                | ✅                | ✅                                        | ✅                                         | ✅                                                             | ✅                                                          |
+| Reference verdict                            | unsatisfiable     | satisfiable                               | unsatisfiable                              | satisfiable                                                    | unsatisfiable                                               |
+| Redundant leaves                             | none              | 2                                         | none                                       | 4                                                              | none                                                        |
+
+**Seed: set**
+
+| Engine                                       | `(x IN (1, 2) AND x IN (3, 4)) AND y >= 0` | `NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4)))` | `((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR i...` | `((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(...` | `((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4))...` |
+|----------------------------------------------|--------------------------------------------|------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|
+| CockroachDB 26.4.2                           | ✅                                         | ✅                                             | ❌/✅                                                          | ❌                                                             | ❌/✅                                                          |
+| Elasticsearch 9.6.0                          | ❌                                         | ❌                                             | 🚫                                                             | n/a                                                            | 🚫                                                             |
+| MongoDB 9.0.9                                | ❌/✅                                      | ❌/✅                                          | ❌/✅                                                          | n/a                                                            | 🚫                                                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                                         | ✅                                             | ❌/✅                                                          | ❌                                                             | ❌/✅                                                          |
+| MySQL 26.10.0                                | ❌/✅                                      | ❌/✅                                          | ❌/✅                                                          | ❌                                                             | ❌/✅                                                          |
+| MariaDB 13.1.2                               | ❌/✅                                      | ❌/✅                                          | ❌/✅                                                          | ❌                                                             | ❌/✅                                                          |
+| Calcite 1.42.0                               | ✅                                         | ✅                                             | ❌                                                             | n/a                                                            | ❌                                                             |
+| DataFusion 56.0.0                            | ✅                                         | ✅                                             | ❌                                                             | n/a                                                            | ❌                                                             |
+| DuckDB 2.0.1                                 | ❌                                         | ❌                                             | ❌                                                             | ❌                                                             | ❌                                                             |
+| PostgreSQL 19.0                              | ❌/🟡                                      | ❌/🟡                                          | ❌/✅                                                          | ❌                                                             | ❌/✅                                                          |
+| Hyper 0.0.27579                              | ❌                                         | ❌                                             | ❌                                                             | n/a                                                            | ❌                                                             |
+| SQLite 3.55.0                                | ❌                                         | ❌                                             | ❌                                                             | ❌                                                             | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ❌                                         | ❌                                             | ❌                                                             | ❌                                                             | ❌                                                             |
+| Reference (online) against Z3                | ✅                                         | ✅                                             | ✅                                                             | ✅                                                             | ✅                                                             |
+| Reference verdict                            | unsatisfiable                              | unsatisfiable                                  | satisfiable                                                    | unsatisfiable                                                  | satisfiable                                                    |
+| Redundant leaves                             | none                                       | none                                           | 3                                                              | none                                                           | 3                                                              |
+
+**Seed: substitution**
+
+| Engine                                       | `NOT (NOT (x = 1) OR NOT (x <> 1))` | `(n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7)` | `(w = 1) AND x = w AND x <> 1` | `(((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0` | `((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7` |
+|----------------------------------------------|-------------------------------------|---------------------------------------------------------------|--------------------------------|---------------------------------------------------|---------------------------------------------------------|
+| CockroachDB 26.4.2                           | ✅                                  | ❌                                                            | ✅                             | ✅                                                | ❌/✅                                                   |
+| Elasticsearch 9.6.0                          | ✅                                  | n/a                                                           | 🚫                             | 🚫                                                | 🚫                                                      |
+| MongoDB 9.0.9                                | ✅                                  | n/a                                                           | ❌                             | ❌                                                | ❌                                                      |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                                  | ❌                                                            | ✅                             | ❌                                                | ❌                                                      |
+| MySQL 26.10.0                                | ✅                                  | ❌                                                            | ✅                             | ❌                                                | ❌                                                      |
+| MariaDB 13.1.2                               | ✅                                  | ❌                                                            | ✅                             | ❌                                                | ❌                                                      |
+| Calcite 1.42.0                               | ✅                                  | n/a                                                           | ❌                             | ❌                                                | ❌                                                      |
+| DataFusion 56.0.0                            | ✅                                  | n/a                                                           | ❌                             | ❌                                                | ❌                                                      |
+| DuckDB 2.0.1                                 | ✅                                  | ❌                                                            | ✅                             | ✅                                                | ❌                                                      |
+| PostgreSQL 19.0                              | ❌                                  | ❌                                                            | ❌                             | ❌                                                | ❌                                                      |
+| Hyper 0.0.27579                              | ✅                                  | n/a                                                           | ❌                             | ❌                                                | ❌                                                      |
+| SQLite 3.55.0                                | ❌                                  | ❌                                                            | ❌                             | ❌                                                | ❌                                                      |
+| ClickHouse 26.11.16.15                       | ❌                                  | ❌                                                            | ✅                             | ❌                                                | ❌                                                      |
+| Reference (online) against Z3                | ✅                                  | ✅                                                            | ✅                             | ✅                                                | ✅                                                      |
+| Reference verdict                            | unsatisfiable                       | satisfiable                                                   | unsatisfiable                  | unsatisfiable                                     | satisfiable                                             |
+| Redundant leaves                             | none                                | 3                                                             | none                           | none                                              | 3                                                       |
+
+**Seed: cycle**
+
+| Engine                                       | `(n < y AND y < n) OR id = 7` | `(x < y OR id = 7) AND (y < x OR id = 7)` | `(w < y) AND x = w AND y < x` | `(((w + 0) < y) AND x = w AND y < x) AND y >= 0` | `NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x ...` |
+|----------------------------------------------|-------------------------------|-------------------------------------------|-------------------------------|--------------------------------------------------|----------------------------------------------------------------|
+| CockroachDB 26.4.2                           | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| Elasticsearch 9.6.0                          | 🚫                            | 🚫                                        | 🚫                            | 🚫                                               | n/a                                                            |
+| MongoDB 9.0.9                                | ❌                            | ❌                                        | ❌                            | ❌                                               | n/a                                                            |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| MySQL 26.10.0                                | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| MariaDB 13.1.2                               | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| Calcite 1.42.0                               | ❌                            | ❌                                        | ❌                            | ❌                                               | n/a                                                            |
+| DataFusion 56.0.0                            | ❌                            | ❌                                        | ❌                            | ❌                                               | n/a                                                            |
+| DuckDB 2.0.1                                 | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| PostgreSQL 19.0                              | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| Hyper 0.0.27579                              | ❌                            | ❌                                        | ❌                            | ❌                                               | n/a                                                            |
+| SQLite 3.55.0                                | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ❌                            | ❌                                        | ❌                            | ❌                                               | ❌                                                             |
+| Reference (online) against Z3                | ✅                            | ✅                                        | ✅                            | ✅                                               | ✅                                                             |
+| Reference verdict                            | satisfiable                   | satisfiable                               | unsatisfiable                 | unsatisfiable                                    | unsatisfiable                                                  |
+| Redundant leaves                             | 2                             | 2                                         | none                          | none                                             | none                                                           |
+
+**Seed: term-substitution**
+
+| Engine                                       | `(n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0` | `NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1))` | `(w % 2 = 0) AND x = w AND x % 2 = 1` | `(((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7` | `((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2...` |
+|----------------------------------------------|-----------------------------------------------------------|--------------------------------------------|---------------------------------------|---------------------------------------------------------|----------------------------------------------------------------|
+| CockroachDB 26.4.2                           | ❌                                                        | ❌                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| Elasticsearch 9.6.0                          | n/a                                                       | ✅                                         | 🚫                                    | 🚫                                                      | 🚫                                                             |
+| MongoDB 9.0.9                                | n/a                                                       | ❌                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                                                        | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| MySQL 26.10.0                                | ❌                                                        | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| MariaDB 13.1.2                               | ❌                                                        | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| Calcite 1.42.0                               | n/a                                                       | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| DataFusion 56.0.0                            | n/a                                                       | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| DuckDB 2.0.1                                 | ❌                                                        | ❌                                         | ✅                                    | ❌                                                      | ❌                                                             |
+| PostgreSQL 19.0                              | ❌                                                        | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| Hyper 0.0.27579                              | n/a                                                       | ✅                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| SQLite 3.55.0                                | ❌                                                        | ❌                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ❌                                                        | ❌                                         | ❌                                    | ❌                                                      | ❌                                                             |
+| Reference (online) against Z3                | ✅                                                        | ✅                                         | ✅                                    | ✅                                                      | ✅                                                             |
+| Reference verdict                            | unsatisfiable                                             | unsatisfiable                              | unsatisfiable                         | satisfiable                                             | satisfiable                                                    |
+| Redundant leaves                             | none                                                      | none                                       | none                                  | 3                                                       | 3                                                              |
+
+**Seed: linear-int**
+
+| Engine                                       | `(x + y = 1 AND x - y = 0) AND y >= 0` | `(x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7)` | `((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) ...` | `NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0))` | `(NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0` |
+|----------------------------------------------|----------------------------------------|---------------------------------------------------|----------------------------------------------------------------|--------------------------------------------------------------|----------------------------------------------------|
+| CockroachDB 26.4.2                           | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| Elasticsearch 9.6.0                          | ❌                                     | ❌                                                | n/a                                                            | 🚫                                                           | 🚫                                                 |
+| MongoDB 9.0.9                                | ❌                                     | ❌                                                | n/a                                                            | ❌                                                           | ❌                                                 |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| MySQL 26.10.0                                | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| MariaDB 13.1.2                               | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| Calcite 1.42.0                               | ❌                                     | ❌                                                | n/a                                                            | ❌                                                           | ❌                                                 |
+| DataFusion 56.0.0                            | ❌                                     | ❌                                                | n/a                                                            | ❌                                                           | ❌                                                 |
+| DuckDB 2.0.1                                 | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| PostgreSQL 19.0                              | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| Hyper 0.0.27579                              | ❌                                     | ❌                                                | n/a                                                            | ❌                                                           | ❌                                                 |
+| SQLite 3.55.0                                | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| ClickHouse 26.11.16.15                       | ❌                                     | ❌                                                | ❌                                                             | ❌                                                           | ❌                                                 |
+| Reference (online) against Z3                | ✅                                     | ✅                                                | ✅                                                             | ✅                                                           | ✅                                                 |
+| Reference verdict                            | unsatisfiable                          | satisfiable                                       | satisfiable                                                    | unsatisfiable                                                | unsatisfiable                                      |
+| Redundant leaves                             | none                                   | 2                                                 | 4                                                              | none                                                         | none                                               |
+
+**Seed: like-prefix**
+
+| Engine                                       | `(s LIKE '1%' AND s LIKE '2%') AND y >= 0` | `(s LIKE '1%' AND s LIKE '2%') OR id = 7` | `NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%'))` | `(s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7)` | `NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5)` |
+|----------------------------------------------|--------------------------------------------|-------------------------------------------|------------------------------------------------|-------------------------------------------------------|------------------------------------------------------------|
+| CockroachDB 26.4.2                           | ✅                                         | ❌                                        | ✅                                             | ❌                                                    | ❌                                                         |
+| Elasticsearch 9.6.0                          | ❌                                         | ✅                                        | ❌                                             | ✅                                                    | n/a                                                        |
+| MongoDB 9.0.9                                | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | n/a                                                        |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| MySQL 26.10.0                                | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| MariaDB 13.1.2                               | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| Calcite 1.42.0                               | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | n/a                                                        |
+| DataFusion 56.0.0                            | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | n/a                                                        |
+| DuckDB 2.0.1                                 | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| PostgreSQL 19.0                              | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| Hyper 0.0.27579                              | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | n/a                                                        |
+| SQLite 3.55.0                                | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| ClickHouse 26.11.16.15                       | ❌                                         | ❌                                        | ❌                                             | ❌                                                    | ❌                                                         |
+| Reference (online) against Z3                | ✅                                         | ✅                                        | ✅                                             | ✅                                                    | ✅                                                         |
+| Reference verdict                            | unsatisfiable                              | satisfiable                               | unsatisfiable                                  | satisfiable                                           | unsatisfiable                                              |
+| Redundant leaves                             | none                                       | 2                                         | none                                           | 2                                                     | none                                                       |
+
+**Seed: complement**
+
+| Engine                                       | `p AND (NOT p OR length(s) > 5)` | `(p AND NOT p) AND y >= 0` | `(p AND NOT p) OR id = 7` | `(p OR id = 7) AND (NOT p OR id = 7)` | `NOT (NOT (NOT (NOT (p))) OR NOT (NOT p))` |
+|----------------------------------------------|----------------------------------|----------------------------|---------------------------|---------------------------------------|--------------------------------------------|
+| CockroachDB 26.4.2                           | ❌                               | ✅                         | ❌/✅                     | ❌/✅                                 | ✅                                         |
+| Elasticsearch 9.6.0                          | n/a                              | ✅                         | ✅                        | ✅                                    | ✅                                         |
+| MongoDB 9.0.9                                | n/a                              | ✅                         | ✅                        | ✅                                    | ✅                                         |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                               | ✅                         | ❌/✅                     | ❌                                    | ✅                                         |
+| MySQL 26.10.0                                | ❌                               | ✅                         | ✅                        | ❌                                    | ✅                                         |
+| MariaDB 13.1.2                               | ❌                               | ✅                         | ✅                        | ❌                                    | ✅                                         |
+| Calcite 1.42.0                               | n/a                              | ✅                         | ❌                        | ❌                                    | ✅                                         |
+| DataFusion 56.0.0                            | n/a                              | ✅                         | ❌                        | ❌                                    | ✅                                         |
+| DuckDB 2.0.1                                 | ❌                               | ❌                         | ❌                        | ❌                                    | ❌                                         |
+| PostgreSQL 19.0                              | ❌                               | ❌/🟡                      | ❌/✅                     | ❌                                    | ❌/🟡                                      |
+| Hyper 0.0.27579                              | n/a                              | ❌                         | ❌                        | ❌                                    | ❌                                         |
+| SQLite 3.55.0                                | ❌                               | ❌                         | ❌                        | ❌                                    | ❌                                         |
+| ClickHouse 26.11.16.15                       | ❌                               | ❌                         | ❌                        | ❌                                    | ❌                                         |
+| Reference (online) against Z3                | ✅                               | ✅                         | ✅                        | ✅                                    | ✅                                         |
+| Reference verdict                            | unsatisfiable                    | unsatisfiable              | satisfiable               | satisfiable                           | unsatisfiable                              |
+| Redundant leaves                             | none                             | none                       | 2                         | 2                                     | none                                       |
+
+**Seed: implied**
+
+| Engine                                       | `x > 5 AND x > 3` | `NOT (NOT (x > 5) OR NOT (x > 3))` | `((w > 5) AND x = w AND x > 3) OR id = 7` | `(((w + 0) > 5) AND n = w OR id = 7) AND (n > 3 OR id = 7)` | `((NOT ((w + 0) <= 5)) AND x = w AND x > 3) AND y >= 0` |
+|----------------------------------------------|-------------------|------------------------------------|-------------------------------------------|-------------------------------------------------------------|---------------------------------------------------------|
+| CockroachDB 26.4.2                           | ❌/✅             | ❌/✅                              | n/a                                       | ❌                                                          | ❌                                                      |
+| Elasticsearch 9.6.0                          | ✅                | ✅                                 | 🚫                                        | 🚫                                                          | 🚫                                                      |
+| MongoDB 9.0.9                                | ❌                | ❌                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                | ❌                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| MySQL 26.10.0                                | ❌                | ❌                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| MariaDB 13.1.2                               | ❌                | ❌                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| Calcite 1.42.0                               | ✅                | ✅                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| DataFusion 56.0.0                            | ✅                | ✅                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| DuckDB 2.0.1                                 | ✅                | ✅                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| PostgreSQL 19.0                              | ❌                | ❌                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| Hyper 0.0.27579                              | ✅                | ✅                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| SQLite 3.55.0                                | ❌                | ❌                                 | n/a                                       | ✅                                                          | ❌                                                      |
+| ClickHouse 26.11.16.15                       | ✅                | ❌                                 | n/a                                       | ❌                                                          | ❌                                                      |
+| Reference (online) against Z3                | ✅                | ✅                                 | ✅                                        | ✅                                                          | ✅                                                      |
+| Reference verdict                            | satisfiable       | satisfiable                        | satisfiable                               | satisfiable                                                 | satisfiable                                             |
+| Redundant leaves                             | 1                 | 1                                  | 1                                         | 2                                                           | 1                                                       |
+
+**Seed: valid**
+
+| Engine                                       | `n > 5 OR n <= 5` | `(x > 5 OR x <= 5) OR id = 7` | `((x + 0) > 5 OR x <= 5) AND y >= 0` | `NOT (NOT (NOT ((x + 0) <= 5)) AND NOT (x <= 5))` |
+|----------------------------------------------|-------------------|-------------------------------|--------------------------------------|---------------------------------------------------|
+| CockroachDB 26.4.2                           | ✅                | ❌                            | ❌                                   | ❌                                                |
+| Elasticsearch 9.6.0                          | ✅                | ❌                            | ❌                                   | ❌                                                |
+| MongoDB 9.0.9                                | ✅                | ❌                            | ❌                                   | ❌                                                |
+| PostgreSQL 19.0 with constraint_exclusion on | ✅                | ❌                            | ❌                                   | ❌                                                |
+| MySQL 26.10.0                                | ✅                | ❌                            | ❌                                   | ❌                                                |
+| MariaDB 13.1.2                               | ✅                | ❌                            | ❌                                   | ❌                                                |
+| Calcite 1.42.0                               | ✅                | ❌                            | ✅                                   | ❌                                                |
+| DataFusion 56.0.0                            | ✅                | ❌                            | ❌                                   | ❌                                                |
+| DuckDB 2.0.1                                 | ✅                | ❌                            | ❌                                   | ❌                                                |
+| PostgreSQL 19.0                              | ✅                | ❌                            | ❌                                   | ❌                                                |
+| Hyper 0.0.27579                              | ✅                | ❌                            | ❌                                   | ❌                                                |
+| SQLite 3.55.0                                | ✅                | ❌                            | ❌                                   | ❌                                                |
+| ClickHouse 26.11.16.15                       | ✅                | ❌                            | ❌                                   | ❌                                                |
+| Reference (online) against Z3                | ✅                | ✅                            | ✅                                   | ✅                                                |
+| Reference verdict                            | satisfiable       | valid                         | satisfiable                          | valid                                             |
+| Redundant leaves                             | none              | none                          | 2                                    | none                                              |
+
+**Optimal, of the probes judged**
+
+| Engine                                       | Optimal         |
+|----------------------------------------------|-----------------|
+| CockroachDB 26.4.2                           | 21 of 53 (40%)  |
+| Elasticsearch 9.6.0                          | 14 of 45 (31%)  |
+| MongoDB 9.0.9                                | 13 of 44 (30%)  |
+| PostgreSQL 19.0 with constraint_exclusion on | 15 of 53 (28%)  |
+| MySQL 26.10.0                                | 15 of 53 (28%)  |
+| MariaDB 13.1.2                               | 15 of 53 (28%)  |
+| Calcite 1.42.0                               | 11 of 44 (25%)  |
+| DataFusion 56.0.0                            | 10 of 44 (23%)  |
+| DuckDB 2.0.1                                 | 10 of 53 (19%)  |
+| PostgreSQL 19.0                              | 8 of 53 (15%)   |
+| Hyper 0.0.27579                              | 6 of 44 (14%)   |
+| SQLite 3.55.0                                | 4 of 53 (8%)    |
+| ClickHouse 26.11.16.15                       | 4 of 53 (8%)    |
+| Reference (online)                           | 54 of 54 (100%) |
+
+**Optimal by seed**
+
+| Engine                                       | seed=interval | seed=integer  | seed=set      | seed=substitution | seed=cycle    | seed=term-substitution | seed=linear-int | seed=like-prefix | seed=complement | seed=implied  | seed=valid    |
+|----------------------------------------------|---------------|---------------|---------------|-------------------|---------------|------------------------|-----------------|------------------|-----------------|---------------|---------------|
+| CockroachDB 26.4.2                           | 2 of 5 (40%)  | 2 of 5 (40%)  | 4 of 5 (80%)  | 4 of 5 (80%)      | 0 of 5 (0%)   | 0 of 5 (0%)            | 0 of 5 (0%)     | 2 of 5 (40%)     | 4 of 5 (80%)    | 2 of 4 (50%)  | 1 of 4 (25%)  |
+| Elasticsearch 9.6.0                          | 2 of 4 (50%)  | 1 of 4 (25%)  | 0 of 4 (0%)   | 1 of 4 (25%)      | 0 of 4 (0%)   | 1 of 4 (25%)           | 0 of 4 (0%)     | 2 of 4 (50%)     | 4 of 4 (100%)   | 2 of 5 (40%)  | 1 of 4 (25%)  |
+| MongoDB 9.0.9                                | 3 of 4 (75%)  | 1 of 4 (25%)  | 3 of 4 (75%)  | 1 of 4 (25%)      | 0 of 4 (0%)   | 0 of 4 (0%)            | 0 of 4 (0%)     | 0 of 4 (0%)      | 4 of 4 (100%)   | 0 of 4 (0%)   | 1 of 4 (25%)  |
+| PostgreSQL 19.0 with constraint_exclusion on | 3 of 5 (60%)  | 1 of 5 (20%)  | 4 of 5 (80%)  | 2 of 5 (40%)      | 0 of 5 (0%)   | 1 of 5 (20%)           | 0 of 5 (0%)     | 0 of 5 (0%)      | 3 of 5 (60%)    | 0 of 4 (0%)   | 1 of 4 (25%)  |
+| MySQL 26.10.0                                | 3 of 5 (60%)  | 1 of 5 (20%)  | 4 of 5 (80%)  | 2 of 5 (40%)      | 0 of 5 (0%)   | 1 of 5 (20%)           | 0 of 5 (0%)     | 0 of 5 (0%)      | 3 of 5 (60%)    | 0 of 4 (0%)   | 1 of 4 (25%)  |
+| MariaDB 13.1.2                               | 3 of 5 (60%)  | 1 of 5 (20%)  | 4 of 5 (80%)  | 2 of 5 (40%)      | 0 of 5 (0%)   | 1 of 5 (20%)           | 0 of 5 (0%)     | 0 of 5 (0%)      | 3 of 5 (60%)    | 0 of 4 (0%)   | 1 of 4 (25%)  |
+| Calcite 1.42.0                               | 1 of 4 (25%)  | 0 of 4 (0%)   | 2 of 4 (50%)  | 1 of 4 (25%)      | 0 of 4 (0%)   | 1 of 4 (25%)           | 0 of 4 (0%)     | 0 of 4 (0%)      | 2 of 4 (50%)    | 2 of 4 (50%)  | 2 of 4 (50%)  |
+| DataFusion 56.0.0                            | 1 of 4 (25%)  | 0 of 4 (0%)   | 2 of 4 (50%)  | 1 of 4 (25%)      | 0 of 4 (0%)   | 1 of 4 (25%)           | 0 of 4 (0%)     | 0 of 4 (0%)      | 2 of 4 (50%)    | 2 of 4 (50%)  | 1 of 4 (25%)  |
+| DuckDB 2.0.1                                 | 3 of 5 (60%)  | 0 of 5 (0%)   | 0 of 5 (0%)   | 3 of 5 (60%)      | 0 of 5 (0%)   | 1 of 5 (20%)           | 0 of 5 (0%)     | 0 of 5 (0%)      | 0 of 5 (0%)     | 2 of 4 (50%)  | 1 of 4 (25%)  |
+| PostgreSQL 19.0                              | 2 of 5 (40%)  | 1 of 5 (20%)  | 2 of 5 (40%)  | 0 of 5 (0%)       | 0 of 5 (0%)   | 1 of 5 (20%)           | 0 of 5 (0%)     | 0 of 5 (0%)      | 1 of 5 (20%)    | 0 of 4 (0%)   | 1 of 4 (25%)  |
+| Hyper 0.0.27579                              | 1 of 4 (25%)  | 0 of 4 (0%)   | 0 of 4 (0%)   | 1 of 4 (25%)      | 0 of 4 (0%)   | 1 of 4 (25%)           | 0 of 4 (0%)     | 0 of 4 (0%)      | 0 of 4 (0%)     | 2 of 4 (50%)  | 1 of 4 (25%)  |
+| SQLite 3.55.0                                | 1 of 5 (20%)  | 1 of 5 (20%)  | 0 of 5 (0%)   | 0 of 5 (0%)       | 0 of 5 (0%)   | 0 of 5 (0%)            | 0 of 5 (0%)     | 0 of 5 (0%)      | 0 of 5 (0%)     | 1 of 4 (25%)  | 1 of 4 (25%)  |
+| ClickHouse 26.11.16.15                       | 1 of 5 (20%)  | 0 of 5 (0%)   | 0 of 5 (0%)   | 1 of 5 (20%)      | 0 of 5 (0%)   | 0 of 5 (0%)            | 0 of 5 (0%)     | 0 of 5 (0%)      | 0 of 5 (0%)     | 1 of 4 (25%)  | 1 of 4 (25%)  |
+| Reference (online)                           | 5 of 5 (100%) | 5 of 5 (100%) | 5 of 5 (100%) | 5 of 5 (100%)     | 5 of 5 (100%) | 5 of 5 (100%)          | 5 of 5 (100%)   | 5 of 5 (100%)    | 5 of 5 (100%)   | 5 of 5 (100%) | 4 of 4 (100%) |
+
+**Optimal by form**
+
+| Engine                                       | form=top        | form=distribute | form=conjunct   | form=demorgan   | form=or-arm     |
+|----------------------------------------------|-----------------|-----------------|-----------------|-----------------|-----------------|
+| CockroachDB 26.4.2                           | 5 of 11 (45%)   | 4 of 10 (40%)   | 4 of 11 (36%)   | 5 of 11 (45%)   | 3 of 10 (30%)   |
+| Elasticsearch 9.6.0                          | 3 of 8 (38%)    | 4 of 9 (44%)    | 1 of 9 (11%)    | 4 of 10 (40%)   | 2 of 9 (22%)    |
+| MongoDB 9.0.9                                | 2 of 8 (25%)    | 4 of 9 (44%)    | 2 of 9 (22%)    | 3 of 10 (30%)   | 2 of 8 (25%)    |
+| PostgreSQL 19.0 with constraint_exclusion on | 3 of 11 (27%)   | 3 of 10 (30%)   | 2 of 11 (18%)   | 4 of 11 (36%)   | 3 of 10 (30%)   |
+| MySQL 26.10.0                                | 3 of 11 (27%)   | 3 of 10 (30%)   | 2 of 11 (18%)   | 4 of 11 (36%)   | 3 of 10 (30%)   |
+| MariaDB 13.1.2                               | 3 of 11 (27%)   | 3 of 10 (30%)   | 2 of 11 (18%)   | 4 of 11 (36%)   | 3 of 10 (30%)   |
+| Calcite 1.42.0                               | 3 of 8 (38%)    | 0 of 9 (0%)     | 3 of 9 (33%)    | 5 of 10 (50%)   | 0 of 8 (0%)     |
+| DataFusion 56.0.0                            | 3 of 8 (38%)    | 0 of 9 (0%)     | 2 of 9 (22%)    | 5 of 10 (50%)   | 0 of 8 (0%)     |
+| DuckDB 2.0.1                                 | 5 of 11 (45%)   | 0 of 10 (0%)    | 2 of 11 (18%)   | 3 of 11 (27%)   | 0 of 10 (0%)    |
+| PostgreSQL 19.0                              | 1 of 11 (9%)    | 3 of 10 (30%)   | 0 of 11 (0%)    | 1 of 11 (9%)    | 3 of 10 (30%)   |
+| Hyper 0.0.27579                              | 3 of 8 (38%)    | 0 of 9 (0%)     | 0 of 9 (0%)     | 3 of 10 (30%)   | 0 of 8 (0%)     |
+| SQLite 3.55.0                                | 1 of 11 (9%)    | 3 of 10 (30%)   | 0 of 11 (0%)    | 0 of 11 (0%)    | 0 of 10 (0%)    |
+| ClickHouse 26.11.16.15                       | 4 of 11 (36%)   | 0 of 10 (0%)    | 0 of 11 (0%)    | 0 of 11 (0%)    | 0 of 10 (0%)    |
+| Reference (online)                           | 11 of 11 (100%) | 10 of 10 (100%) | 11 of 11 (100%) | 11 of 11 (100%) | 11 of 11 (100%) |
+
+**Optimal by nulls**
+
+| Engine                                       | nulls=no        | nulls=yes     |
+|----------------------------------------------|-----------------|---------------|
+| CockroachDB 26.4.2                           | 20 of 44 (45%)  | 1 of 9 (11%)  |
+| Elasticsearch 9.6.0                          | 13 of 41 (32%)  | 1 of 4 (25%)  |
+| MongoDB 9.0.9                                | 12 of 40 (30%)  | 1 of 4 (25%)  |
+| PostgreSQL 19.0 with constraint_exclusion on | 14 of 44 (32%)  | 1 of 9 (11%)  |
+| MySQL 26.10.0                                | 14 of 44 (32%)  | 1 of 9 (11%)  |
+| MariaDB 13.1.2                               | 14 of 44 (32%)  | 1 of 9 (11%)  |
+| Calcite 1.42.0                               | 10 of 40 (25%)  | 1 of 4 (25%)  |
+| DataFusion 56.0.0                            | 9 of 40 (22%)   | 1 of 4 (25%)  |
+| DuckDB 2.0.1                                 | 8 of 44 (18%)   | 2 of 9 (22%)  |
+| PostgreSQL 19.0                              | 7 of 44 (16%)   | 1 of 9 (11%)  |
+| Hyper 0.0.27579                              | 5 of 40 (12%)   | 1 of 4 (25%)  |
+| SQLite 3.55.0                                | 2 of 44 (5%)    | 2 of 9 (22%)  |
+| ClickHouse 26.11.16.15                       | 3 of 44 (7%)    | 1 of 9 (11%)  |
+| Reference (online)                           | 45 of 45 (100%) | 9 of 9 (100%) |
+
+**Optimal by premise**
+
+| Engine                                       | premise=none    | premise=check |
+|----------------------------------------------|-----------------|---------------|
+| CockroachDB 26.4.2                           | 21 of 44 (48%)  | 0 of 9 (0%)   |
+| Elasticsearch 9.6.0                          | 14 of 45 (31%)  | none judged   |
+| MongoDB 9.0.9                                | 13 of 44 (30%)  | none judged   |
+| PostgreSQL 19.0 with constraint_exclusion on | 15 of 44 (34%)  | 0 of 9 (0%)   |
+| MySQL 26.10.0                                | 15 of 44 (34%)  | 0 of 9 (0%)   |
+| MariaDB 13.1.2                               | 15 of 44 (34%)  | 0 of 9 (0%)   |
+| Calcite 1.42.0                               | 11 of 44 (25%)  | none judged   |
+| DataFusion 56.0.0                            | 10 of 44 (23%)  | none judged   |
+| DuckDB 2.0.1                                 | 9 of 44 (20%)   | 1 of 9 (11%)  |
+| PostgreSQL 19.0                              | 8 of 44 (18%)   | 0 of 9 (0%)   |
+| Hyper 0.0.27579                              | 6 of 44 (14%)   | none judged   |
+| SQLite 3.55.0                                | 4 of 44 (9%)    | 0 of 9 (0%)   |
+| ClickHouse 26.11.16.15                       | 4 of 44 (9%)    | 0 of 9 (0%)   |
+| Reference (online)                           | 45 of 45 (100%) | 9 of 9 (100%) |
+
+**Optimal by depth**
+
+| Engine                                       | depth=0         | depth=1         | depth=2       | depth=3       |
+|----------------------------------------------|-----------------|-----------------|---------------|---------------|
+| CockroachDB 26.4.2                           | 15 of 26 (58%)  | 3 of 10 (30%)   | 1 of 9 (11%)  | 2 of 8 (25%)  |
+| Elasticsearch 9.6.0                          | 13 of 23 (57%)  | 1 of 8 (12%)    | 0 of 7 (0%)   | 0 of 7 (0%)   |
+| MongoDB 9.0.9                                | 10 of 23 (43%)  | 2 of 7 (29%)    | 0 of 7 (0%)   | 1 of 7 (14%)  |
+| PostgreSQL 19.0 with constraint_exclusion on | 10 of 26 (38%)  | 3 of 10 (30%)   | 0 of 9 (0%)   | 2 of 8 (25%)  |
+| MySQL 26.10.0                                | 10 of 26 (38%)  | 3 of 10 (30%)   | 0 of 9 (0%)   | 2 of 8 (25%)  |
+| MariaDB 13.1.2                               | 10 of 26 (38%)  | 3 of 10 (30%)   | 0 of 9 (0%)   | 2 of 8 (25%)  |
+| Calcite 1.42.0                               | 9 of 23 (39%)   | 2 of 7 (29%)    | 0 of 7 (0%)   | 0 of 7 (0%)   |
+| DataFusion 56.0.0                            | 9 of 23 (39%)   | 1 of 7 (14%)    | 0 of 7 (0%)   | 0 of 7 (0%)   |
+| DuckDB 2.0.1                                 | 5 of 26 (19%)   | 3 of 10 (30%)   | 2 of 9 (22%)  | 0 of 8 (0%)   |
+| PostgreSQL 19.0                              | 5 of 26 (19%)   | 1 of 10 (10%)   | 0 of 9 (0%)   | 2 of 8 (25%)  |
+| Hyper 0.0.27579                              | 6 of 23 (26%)   | 0 of 7 (0%)     | 0 of 7 (0%)   | 0 of 7 (0%)   |
+| SQLite 3.55.0                                | 3 of 26 (12%)   | 0 of 10 (0%)    | 1 of 9 (11%)  | 0 of 8 (0%)   |
+| ClickHouse 26.11.16.15                       | 3 of 26 (12%)   | 1 of 10 (10%)   | 0 of 9 (0%)   | 0 of 8 (0%)   |
+| Reference (online)                           | 26 of 26 (100%) | 11 of 11 (100%) | 9 of 9 (100%) | 8 of 8 (100%) |
 
 What the composed probes show:
 
@@ -554,21 +1137,66 @@ PROBES=case-split.sql DELPHI=./delphi results/run.sh results/2026-12-13/case-spl
 python results/table.py results/2026-12-13/case-split case-split.sql
 ```
 
-| Probe                                                          | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0      | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0        | MariaDB 13.1.2       | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9        | CockroachDB 26.4.2   | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves | Reference (online) against Z3 |
-|----------------------------------------------------------------|--------------|---------------|-------------------|------------------------|----------------------|----------------------------------------------|----------------------|----------------------|----------------|-----------------|----------------------|----------------------|---------------------|-------------------|------------------|-------------------------------|
-| `x IN (1, 2) AND x > 0`                                        | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ❌ plain, ✅ indexed | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
-| `(x < 18 OR x > 65) AND x <> 30`                               | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ➖ indexed | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
-| `x IN (1, 2) AND x NOT IN (3, 4)`                              | ❌ missed    | ❌ missed     | ✅ optimal        | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
-| `(x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x <> 2`             | ❌ missed    | ❌ missed     | ✅ optimal        | ❌ missed              | ❌ missed            | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
-| `(p OR q) AND (p OR NOT q) AND (NOT p OR q) AND (NOT p OR ...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `(p AND q) OR (p AND NOT q) OR (NOT p AND q) OR (NOT p AND...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
-| `(x > 5 OR y > 5) AND (x > 5 OR y <= 5) AND (x <= 5 OR y >...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
-| `(x > 5 AND y > 5) OR (x > 5 AND y <= 5) OR (x <= 5 AND y ...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
-| `x IN (1, 2) AND y IN (1, 2) AND z IN (1, 2) AND x < y AND...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `((x = 1 AND y = 1) OR (x = 2 AND y = 2)) AND x <> y`          | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
-| `x IN (1, 2) AND (x = 1 OR x = 2 OR y = 3)`                    | ❌ missed    | ❌ missed     | ✅ optimal        | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ missed            | ✅ optimal          | satisfiable       | 3                | ✅ optimal                    |
-| `(x < y OR x > y) AND x IN (1, 2) AND y IN (1, 2) AND (x =...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
-| **Optimal, of the probes judged**                              | 0 of 12      | 0 of 12       | 3 of 12           | 0 of 12                | 2 of 12              | 3 of 12                                      | 1 of 12              | 1 of 12              | 4 of 12        | 1 of 12         | 3 of 12              | 2 of 12              | 2 of 12             |                   |                  | 12 of 12                      |
+**Columns: one**
+
+| Engine                                       | `x IN (1, 2) AND x > 0` | `(x < 18 OR x > 65) AND x <> 30` | `x IN (1, 2) AND x NOT IN (3, 4)` | `(x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x <> 2` |
+|----------------------------------------------|-------------------------|----------------------------------|-----------------------------------|----------------------------------------------------|
+| Calcite 1.42.0                               | ✅                      | ✅                               | ✅                                | ✅                                                 |
+| DataFusion 56.0.0                            | ❌                      | ❌                               | ✅                                | ✅                                                 |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                      | ❌                               | ❌/✅                             | ✅                                                 |
+| MongoDB 9.0.9                                | ❌                      | ❌                               | ❌                                | ❌/✅                                              |
+| PostgreSQL 19.0                              | ❌                      | ❌                               | ❌/✅                             | ❌                                                 |
+| CockroachDB 26.4.2                           | ❌/✅                   | ❌/➖                            | ❌                                | ✅                                                 |
+| Elasticsearch 9.6.0                          | ❌                      | ❌                               | ❌                                | ✅                                                 |
+| MySQL 26.10.0                                | ❌                      | ❌                               | ❌                                | ❌/✅                                              |
+| MariaDB 13.1.2                               | ❌                      | ❌                               | ❌                                | ❌/✅                                              |
+| Hyper 0.0.27579                              | ❌                      | ✅                               | ❌                                | ❌                                                 |
+| DuckDB 2.0.1                                 | ❌                      | ❌                               | ❌                                | ❌                                                 |
+| SQLite 3.55.0                                | ❌                      | ❌                               | ❌                                | ❌                                                 |
+| ClickHouse 26.11.16.15                       | ❌                      | ❌                               | ❌                                | ❌                                                 |
+| Reference (online) against Z3                | ✅                      | ✅                               | ✅                                | ✅                                                 |
+| Reference verdict                            | satisfiable             | satisfiable                      | satisfiable                       | unsatisfiable                                      |
+| Redundant leaves                             | 1                       | 1                                | 1                                 | none                                               |
+
+**Columns: several**
+
+| Engine                                       | `(p OR q) AND (p OR NOT q) AND (NOT p OR q) AND (NOT p OR ...` | `(p AND q) OR (p AND NOT q) OR (NOT p AND q) OR (NOT p AND...` | `(x > 5 OR y > 5) AND (x > 5 OR y <= 5) AND (x <= 5 OR y >...` | `(x > 5 AND y > 5) OR (x > 5 AND y <= 5) OR (x <= 5 AND y ...` | `x IN (1, 2) AND y IN (1, 2) AND z IN (1, 2) AND x < y AND...` | `((x = 1 AND y = 1) OR (x = 2 AND y = 2)) AND x <> y` | `x IN (1, 2) AND (x = 1 OR x = 2 OR y = 3)` | `(x < y OR x > y) AND x IN (1, 2) AND y IN (1, 2) AND (x =...` |
+|----------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|-------------------------------------------------------|---------------------------------------------|----------------------------------------------------------------|
+| Calcite 1.42.0                               | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| DataFusion 56.0.0                            | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ✅                                          | ❌                                                             |
+| PostgreSQL 19.0 with constraint_exclusion on | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌/✅                                       | ❌                                                             |
+| MongoDB 9.0.9                                | ✅                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ✅                                          | ❌                                                             |
+| PostgreSQL 19.0                              | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌/✅                                       | ❌                                                             |
+| CockroachDB 26.4.2                           | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| Elasticsearch 9.6.0                          | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | 🚫                                                             | 🚫                                                    | ✅                                          | 🚫                                                             |
+| MySQL 26.10.0                                | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| MariaDB 13.1.2                               | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| Hyper 0.0.27579                              | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| DuckDB 2.0.1                                 | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| SQLite 3.55.0                                | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| ClickHouse 26.11.16.15                       | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                             | ❌                                                    | ❌                                          | ❌                                                             |
+| Reference (online) against Z3                | ✅                                                             | ✅                                                             | ✅                                                             | ✅                                                             | ✅                                                             | ✅                                                    | ✅                                          | ✅                                                             |
+| Reference verdict                            | unsatisfiable                                                  | valid                                                          | unsatisfiable                                                  | valid                                                          | unsatisfiable                                                  | unsatisfiable                                         | satisfiable                                 | satisfiable                                                    |
+| Redundant leaves                             | none                                                           | none                                                           | none                                                           | none                                                           | none                                                           | none                                                  | 3                                           | 2                                                              |
+
+**Optimal, of the probes judged**
+
+| Engine                                       | Optimal         |
+|----------------------------------------------|-----------------|
+| Calcite 1.42.0                               | 4 of 12 (33%)   |
+| DataFusion 56.0.0                            | 3 of 12 (25%)   |
+| PostgreSQL 19.0 with constraint_exclusion on | 3 of 12 (25%)   |
+| MongoDB 9.0.9                                | 3 of 12 (25%)   |
+| PostgreSQL 19.0                              | 2 of 12 (17%)   |
+| CockroachDB 26.4.2                           | 2 of 12 (17%)   |
+| Elasticsearch 9.6.0                          | 2 of 12 (17%)   |
+| MySQL 26.10.0                                | 1 of 12 (8%)    |
+| MariaDB 13.1.2                               | 1 of 12 (8%)    |
+| Hyper 0.0.27579                              | 1 of 12 (8%)    |
+| DuckDB 2.0.1                                 | 0 of 12 (0%)    |
+| SQLite 3.55.0                                | 0 of 12 (0%)    |
+| ClickHouse 26.11.16.15                       | 0 of 12 (0%)    |
+| Reference (online)                           | 12 of 12 (100%) |
 
 What the case-split probes show:
 
@@ -597,7 +1225,8 @@ What the case-split probes show:
 translates the predicate into literals, decides a verdict, and then, on a
 satisfiable predicate, searches for leaves it can drop. `z3`
 (`python/oracle.py`) asks the same questions of the same translation, which
-is how the last column of each results table grades `online`.
+is how the Reference (online) against Z3 row of each results table grades
+`online`.
 
 **Translation.** `python/translate.py` parses the predicate with sqlglot
 into AND and OR groups over literals, in negation normal form. A literal is
