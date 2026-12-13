@@ -107,7 +107,7 @@ var engines = map[string]engine{
 	"clickhouse": clickhouseEngine, "postgres": postgresEngine, "mysql": mysqlEngine,
 	"mariadb": mariadbEngine, "cockroach": cockroachEngine, "calcite": calciteEngine,
 	"hyper": hyperEngine, "mongodb": mongoEngine, "elasticsearch": elasticEngine,
-	"online": referenceEngine("online"), "z3": referenceEngine("z3"), "online-go": onlineGoEngine,
+	"online": onlineEngine, "z3": z3Engine,
 }
 
 type query struct {

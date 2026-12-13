@@ -1,7 +1,7 @@
-// refbench runs the Go port of the reference procedure over trees that
-// python/reference.py's tree mode wrote, one JSON object per line.
+// refbench runs the reference over trees that python/translate.py's tree
+// mode wrote, one JSON object per line.
 //
-//	refbench -print TREES.jsonl                   one JSON line per tree: what online() returns
+//	refbench -print TREES.jsonl                   one JSON line per tree: what Online returns
 //	refbench -calls 200 -batches 9 TREES.jsonl    per tree: median nanoseconds per call and peak arena bytes
 //
 // Timing loads each tree, makes one call of Online and one of Decide that
@@ -83,8 +83,8 @@ func median(f func() reference.Result, calls, batches int) float64 {
 	return times[len(times)/2]
 }
 
-// format gives a result as reference.py's online() returns it: plan lines,
-// procedures used, theory checks, and whether it is unsatisfiable.
+// format gives a result as plan lines, procedures used, theory checks, and
+// whether it is unsatisfiable.
 func format(res reference.Result) ([]string, []string, int64, bool) {
 	lines := reference.Lines(res)
 	used := []string{}

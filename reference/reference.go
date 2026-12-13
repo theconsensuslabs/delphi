@@ -1,7 +1,6 @@
-// Package reference runs python/reference.py's online() in Go. It reads the
-// literal tree that reference.py's tree() emits, so both decide the same
-// predicate, and repeats online()'s search step for step: the same theory
-// checks, the same work count, and the same answers.
+// Package reference decides WHERE predicates with the procedures in
+// probes/boolean-minimization/probe-axes.md. It reads the literal tree that
+// python/translate.py writes for a predicate and its schema's premises.
 //
 // A Reference holds one arena sized from the work budget when it is made.
 // Online allocates nothing and never grows it. When a working set would
@@ -20,7 +19,7 @@ import (
 	"unsafe"
 )
 
-// Note names a procedure that decided part of a call, in reference.py's words.
+// Note names a procedure that decided part of a call.
 type Note uint8
 
 const (
@@ -70,7 +69,7 @@ type Result struct {
 	Verdict Verdict
 	Used    []Note // procedures in the order they were first used
 	Checks  int64  // theory checks
-	Steps   int64  // literals examined, the unit of the budget
+	Steps   int64  // literals and OR arms examined, the unit of the budget
 	Budget  int64  // the work budget the call ran under
 	// DecideChecks and DecideSteps are the part of Checks and Steps spent
 	// deciding the verdict, before the redundant-leaf search.
@@ -273,10 +272,11 @@ var errOverflow = &capError{"64-bit integer overflow"}
 
 // stack is a fixed-capacity stack; a push past capacity ends the call.
 type stack[T any] struct {
-	buf  []T
-	n    int
-	peak int
-	full *capError
+	buf    []T
+	n      int
+	peak   int
+	pushes int64 // ever, for tests that bound the arena work
+	full   *capError
 }
 
 func newStack[T any](name string, capacity int) stack[T] {
@@ -289,6 +289,7 @@ func (s *stack[T]) push(x T) {
 	}
 	s.buf[s.n] = x
 	s.n++
+	s.pushes++
 	if s.n > s.peak {
 		s.peak = s.n
 	}
@@ -298,7 +299,7 @@ func (s *stack[T]) bytes(n int) int64 {
 	return sliceBytes(s.buf[:n])
 }
 
-// Reference decides predicates with reference.py's procedures in fixed memory.
+// Reference decides predicates in fixed memory.
 type Reference struct {
 	budget int64
 
@@ -387,13 +388,14 @@ type Reference struct {
 	nUsed         int
 	usedSet       uint32
 	skipped       int64
-	quiet         bool // normalize without noting the GCD test
+	lookups       int64 // nogood lookups ever, for tests that bound uncounted work
+	quiet         bool  // normalize without noting the GCD test
 	// Tests turn the shortcuts off to compare against the full search.
 	noSiblings, noExcluded bool
 }
 
 // Budget is the work budget delphi gives the reference: the most
-// literals one call may examine, as in reference.py's online().
+// literals one call may examine.
 const Budget = 1_000_000
 
 // MaxTerms caps the distinct terms, function terms, and atoms in a predicate.
@@ -460,7 +462,10 @@ func commas(n int) string {
 type sized interface {
 	capBytes() int64
 	peakBytes() int64
+	pushed() int64
 }
+
+func (s *stack[T]) pushed() int64 { return s.pushes }
 
 func (s *stack[T]) capBytes() int64  { return sliceBytes(s.buf) }
 func (s *stack[T]) peakBytes() int64 { return s.bytes(s.peak) }
@@ -511,7 +516,7 @@ func (r *Reference) resetPeak() {
 	r.ids.peak, r.shapes.peak, r.shapeHeads.peak, r.newEqs.peak, r.allowed.peak, r.leaves.peak = 0, 0, 0, 0, 0, 0
 }
 
-// Tree is reference.py's tree() output.
+// Tree is the literal tree translate.py writes.
 type Tree struct {
 	Formula  *JNode           `json:"formula"`
 	Premises []*JNode         `json:"premises"`
@@ -543,7 +548,7 @@ type JTerm struct {
 	} `json:"args"`
 }
 
-// ParseTree decodes one line of reference.py tree output.
+// ParseTree decodes one line of translate.py tree output.
 func ParseTree(data []byte) (*Tree, error) {
 	var t Tree
 	if err := json.Unmarshal(data, &t); err != nil {
@@ -758,7 +763,7 @@ func (r *Reference) Load(t *Tree) (err error) {
 	return nil
 }
 
-// Online decides the loaded predicate as reference.py's online() does: is it
+// Online decides the loaded predicate: is it
 // unsatisfiable, valid, or satisfiable, and which leaves can become TRUE or
 // FALSE.
 //
@@ -831,7 +836,7 @@ func (r *Reference) decide(res *Result) (stopped bool, capName string) {
 
 func (r *Reference) findRedundant() (stopped bool, capName string) {
 	defer r.stop(&stopped, &capName)
-	r.redundantLeaves(r.formula, mkref(r.trueNode, false), -1, -1)
+	r.redundantLeaves(r.formula, mkref(r.trueNode, false))
 	return
 }
 
@@ -882,12 +887,12 @@ func (r *Reference) groupKind(f ref) kind {
 }
 
 // Leaf redundancy: a leaf's critical constraint is the leaf's AND siblings and
-// negated OR siblings up to the root (Dillig, Dillig, and Aiken 2010). tab
-// is the tightest-bound entry for the leaf's terms among the siblings, or
-// -1, and part is the leaf's place among them.
-func (r *Reference) redundantLeaves(f int32, context ref, tab, part int32) {
+// negated OR siblings up to the root (Dillig, Dillig, and Aiken 2010). A
+// leaf a sibling bound implies is settled before its context is built, so
+// the shortcut costs no copy of the siblings.
+func (r *Reference) redundantLeaves(f int32, context ref) {
 	nd := r.nodes.buf[f]
-	if (nd.kind == kAnd || nd.kind == kOr) && nd.text < 0 {
+	if r.isGroup(f) {
 		var negate ref
 		if nd.kind == kOr {
 			negate = 1
@@ -895,6 +900,12 @@ func (r *Reference) redundantLeaves(f int32, context ref, tab, part int32) {
 		sibs, tights, tightOf, pairs := r.sibs.n, r.tights.n, r.tightOf.n, r.pairs.n
 		r.tightest(nd.parts, negate)
 		for i := nd.parts.start; i < nd.parts.end(); i++ {
+			k := i - nd.parts.start
+			g := int32(r.refs.buf[i] >> 1)
+			if tab := r.tightOf.buf[tightOf+int(k)]; !r.isGroup(g) && tab >= 0 && !r.noSiblings && r.impliedBy(g, tab, k) {
+				r.leaves.push(Leaf{Text: r.leafText(g), AsTrue: true})
+				continue
+			}
 			nodes, refs := r.nodes.n, r.refs.n
 			start := int32(r.refs.n)
 			r.refs.push(context)
@@ -904,23 +915,32 @@ func (r *Reference) redundantLeaves(f int32, context ref, tab, part int32) {
 				}
 			}
 			r.nodes.push(node{kind: kAnd, text: -1, parts: span{start, int32(r.refs.n) - start}})
-			k := i - nd.parts.start
-			r.redundantLeaves(int32(r.refs.buf[i]>>1), mkref(int32(r.nodes.n-1), false), r.tightOf.buf[tightOf+int(k)], k)
+			r.redundantLeaves(g, mkref(int32(r.nodes.n-1), false))
 			r.nodes.n, r.refs.n = nodes, refs
 		}
 		r.sibs.n, r.tights.n, r.tightOf.n, r.pairs.n = sibs, tights, tightOf, pairs
 		return
 	}
-	text := ""
-	if nd.text >= 0 {
-		text = r.texts[nd.text]
-	}
 	switch {
-	case tab >= 0 && !r.noSiblings && r.impliedBy(f, tab, part) || r.unsat(r.and2(context, mkref(f, true))):
-		r.leaves.push(Leaf{Text: text, AsTrue: true})
+	case r.unsat(r.and2(context, mkref(f, true))):
+		r.leaves.push(Leaf{Text: r.leafText(f), AsTrue: true})
 	case r.unsat(r.and2(context, mkref(f, false))):
-		r.leaves.push(Leaf{Text: text, AsTrue: false})
+		r.leaves.push(Leaf{Text: r.leafText(f), AsTrue: false})
 	}
+}
+
+// isGroup reports whether f is an AND or OR the pass descends into: one
+// with a text is a guarded literal and counts as one leaf.
+func (r *Reference) isGroup(f int32) bool {
+	nd := r.nodes.buf[f]
+	return (nd.kind == kAnd || nd.kind == kOr) && nd.text < 0
+}
+
+func (r *Reference) leafText(f int32) string {
+	if t := r.nodes.buf[f].text; t >= 0 {
+		return r.texts[t]
+	}
+	return ""
 }
 
 // tightest pushes, for the parts of one group as their critical constraint
@@ -1084,6 +1104,7 @@ func (r *Reference) satisfiable(base int) bool {
 				if o.closed {
 					continue
 				}
+				r.step(int64(r.parts(o.f).n))
 				free := 0
 				for a := int32(0); a < r.parts(o.f).n; a++ {
 					if r.blocking(int32(o.f>>1), a, e) < 0 {
@@ -1182,6 +1203,7 @@ func (r *Reference) addKey(k ngKey, m uint32) {
 // blocking is a learned nogood that rules out arm of node given the trail,
 // or -1.
 func (r *Reference) blocking(node, arm int32, e uint32) int32 {
+	r.lookups++
 	slot := r.nodes.buf[node].parts.start + arm
 	if r.ngAt[slot] != e {
 		return -1
@@ -1325,7 +1347,7 @@ func (r *Reference) literal(f ref) lit {
 	return l
 }
 
-// Lines gives a result as the plan lines reference.py's online() prints.
+// Lines gives a result as the plan lines delphi's online engine prints.
 func Lines(res Result) []string {
 	stopped := fmt.Sprintf("stopped: work budget of %d literals examined reached", res.Budget)
 	if res.Cap != "" {
@@ -1354,7 +1376,7 @@ func Lines(res Result) []string {
 }
 
 // skipped notes theory combination skipped past the variable cap, which can miss a
-// contradiction that online() finds.
+// contradiction.
 func skipped(res Result, lines []string) []string {
 	if res.CombinationSkipped > 0 {
 		lines = append(lines, fmt.Sprintf("note: theory combination skipped in %d checks past %d variables",

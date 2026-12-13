@@ -113,17 +113,21 @@ func TestOnlineAllocatesNothing(t *testing.T) {
 
 // At 1x, 4x, and 16x atoms, the arena a call uses grows no faster than the
 // predicate, and so do the theory checks deciding the verdict and the
-// literals each check examines. The open-OR stack holds each AND and OR
+// literals each check examines. The entries a call writes to the arena stay
+// within a fixed multiple of the steps the budget counts, so no uncounted
+// work grows faster than counted work. The open-OR stack holds each AND and OR
 // group at most once (negation turns an AND into an OR). Bellman-Ford takes
 // one round per variable to prove a negative cycle, so cycle does known
 // work per atom on top.
 func TestArenaAndWorkPerAtomStayFlat(t *testing.T) {
 	r := New(Budget)
 	for name, build := range shapes {
-		var arena, work, decide [3]float64
+		var arena, work, decide, writes [3]float64
 		for i, n := range []int{8, 32, 128} {
 			load(t, r, build(n))
+			before := r.pushes()
 			res := r.Online()
+			writes[i] = float64(r.pushes()-before) / float64(res.Steps)
 			if res.Verdict == Unknown {
 				t.Fatalf("%s at %d atoms: stopped (%s)", name, n, res.Cap)
 			}
@@ -140,9 +144,10 @@ func TestArenaAndWorkPerAtomStayFlat(t *testing.T) {
 		t.Logf("%s: arena bytes per atom %.0f %.0f %.0f; steps per check per atom %.2f %.2f %.2f; deciding checks per atom %.2f %.2f %.2f",
 			name, arena[0], arena[1], arena[2], work[0], work[1], work[2], decide[0], decide[1], decide[2])
 		// 1.5 leaves room for the fixed part of each, which shrinks per atom.
-		for what, v := range map[string][3]float64{"arena": arena, "work": work, "deciding checks": decide} {
+		t.Logf("%s: arena writes per step %.2f %.2f %.2f", name, writes[0], writes[1], writes[2])
+		for what, v := range map[string][3]float64{"arena per atom": arena, "work per atom": work, "deciding checks per atom": decide, "arena writes per step": writes} {
 			if v[2] > 1.5*v[0]+0.5 || v[1] > 1.5*v[0]+0.5 {
-				t.Errorf("%s: %s per atom grew: %v", name, what, v)
+				t.Errorf("%s: %s grew: %v", name, what, v)
 			}
 		}
 	}
@@ -177,6 +182,39 @@ func TestShortcutsMatchFullSearch(t *testing.T) {
 			t.Errorf("%s: full search %v %v; with shortcuts %v %v", name, a.Verdict, a.Redundant, b.Verdict, b.Redundant)
 		}
 	}
+}
+
+// Each nogood lookup is paid for by a step the budget counts, so a call
+// stopped by the budget has done bounded work however many ORs are open.
+func TestNogoodLookupsAreCounted(t *testing.T) {
+	r := New(Budget)
+	cases := map[string]*JNode{}
+	for name, build := range shapes {
+		for _, n := range []int{8, 32, 128, 512} {
+			cases[fmt.Sprintf("%s at %d atoms", name, n)] = build(n)
+		}
+	}
+	var arms []*JNode
+	for k := range 256 {
+		arms = append(arms, group("and", atomBound("x", "=", int64(k)), atomBound("y", "=", int64(k))))
+	}
+	cases["or-and at 512 atoms"] = group("or", arms...)
+	for name, f := range cases {
+		load(t, r, f)
+		before := r.lookups
+		res := r.Online()
+		if got := r.lookups - before; got > res.Steps {
+			t.Errorf("%s: %d nogood lookups for %d counted steps", name, got, res.Steps)
+		}
+	}
+}
+
+func (r *Reference) pushes() int64 {
+	n := int64(0)
+	for _, s := range r.stacks() {
+		n += s.pushed()
+	}
+	return n
 }
 
 func countGroups(n *JNode) int {
@@ -218,7 +256,7 @@ func TestCapsGiveUnknown(t *testing.T) {
 	}
 }
 
-// The budget stops the search with Unknown, as online() does.
+// The budget stops the search with Unknown.
 func TestBudgetGivesUnknown(t *testing.T) {
 	r := New(20_000)
 	load(t, r, shapes["bounds-unsat"](128))

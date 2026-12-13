@@ -14,12 +14,11 @@ with a few corner combinations on top.
 ## Reference implementations
 
 delphi has two engines that decide each probe without data, so every
-result table can show what is possible beside what each database did. Both
-live in `python/reference.py`.
+result table can show what is possible beside what each database did.
 
 - `online` implements the best known procedure for each class in this file,
-  each a few lines, all cheap enough to run inside a planner. Work is
-  counted in theory checks.
+  all cheap enough to run inside a planner, in the Go package `reference/`.
+  Work is counted in theory checks.
 - `z3` asks the Z3 SMT solver the same questions. It decides more classes,
   but costs too much to run per query, so it marks what is decidable at all
   rather than what a planner should do.
@@ -33,15 +32,20 @@ live in `python/reference.py`.
 | solve an equality for a unit-coefficient variable and substitute, then Fourier-Motzkin elimination with integer tightening | linear arithmetic past differences, `x + y = 1 AND x - y = 0` | equality elimination and the real shadow of the Omega test (Pugh 1991); Fourier-Motzkin in [Kroening and Strichman 2016](https://link.springer.com/10.1007/978-3-662-50497-0), chapter 5. Sound but not complete for integers: a contradiction only the dark shadow finds is missed |
 | complementary atoms; function terms keyed by their text | booleans, opaque atoms, and functions with identical arguments | congruence closure ([Nelson and Oppen 1980](https://web.eecs.umich.edu/~weimerw/2011-6610/reading/nelson-oppen-congruence.pdf)), restricted to syntactically equal arguments |
 | two equalities on one string term must agree, and each LIKE on it must match the value; `lower()` never returns an uppercase letter | string equality, `lower(s) = 'ABC'` | ours: one fact about the function's range added to congruence closure |
-| any pattern with `c` in one of its literal runs implies `%c%`; prefixes that cannot both hold | a sound fragment of LIKE containment | ours; [Petersen 2019](https://arxiv.org/pdf/1903.06195) for the general problem |
-| a leaf on a nullable column is TRUE or FALSE only when the column is not NULL; a comparison with a NULL literal never is | three-valued logic (axis 3) | the translation to two-valued logic of [Guagliardo and Libkin 2017](https://www.pure.ed.ac.uk/ws/files/46755003/Guagliardo_Libkin_2017_A_Formal_Semantics.pdf) |
+| any pattern with `c` in one of its literal runs implies `%c%`; prefixes that cannot both hold; a run of `%` is one `%`, and `%` alone matches every string | a sound fragment of LIKE containment | ours; [Petersen 2019](https://arxiv.org/pdf/1903.06195) for the general problem |
+| give each leaf one formula for TRUE and one for FALSE, which an unknown leaf satisfies neither of. A strict operator is NULL when an operand is, and IS [NOT] TRUE, IS [NOT] DISTINCT FROM, and IS NULL are read from the two formulas | three-valued logic and null-tolerant operators (axis 3) | the translation to two-valued logic of [Guagliardo and Libkin 2017](https://www.pure.ed.ac.uk/ws/files/46755003/Guagliardo_Libkin_2017_A_Formal_Semantics.pdf) |
+| a leaf whose term holds `CASE WHEN c THEN a ELSE b END` becomes `(c AND leaf(a)) OR (NOT c AND leaf(b))`; COALESCE is a CASE on `IS NOT NULL` | conditional terms (axis 4) | term if-then-else elimination, as Z3's `elim-term-ite` tactic does |
+| evaluate a leaf with no columns, ordering two strings only when both are lowercase ASCII letters | ground leaves (axis 2) | constant folding; the string limit is ours, since collations order other strings differently |
 | NOT NULL and CHECK from the setup's CREATE TABLE join the predicate as premises | declared constraints (axis 6) | semantic query optimization ([King 1981](https://www.vldb.org/dblp/db/conf/vldb/King81.html); [Chakravarthy, Grant, and Minker 1990](https://dblp1.uni-trier.de/rec/journals/tods/ChakravarthyGM90.html)) |
 | test each leaf against its critical constraint: its AND siblings and the negations of its OR siblings, up to the root; a leaf a sibling bounds at least as tightly needs no check | redundant leaves (axis 1) | [Dillig, Dillig, and Aiken 2010](https://www.cs.utexas.edu/~isil/sas2010.pdf) |
 
-Each procedure is a short function in `reference.py`. On the 68 probes in `probes.sql` the
-two engines agree on every verdict and every redundant leaf, and they agree
-on 3,000 random predicates over the same theories, nullable columns, and a
-CHECK premise. Fourier-Motzkin is the one procedure there whose worst case is
+On the 75 probes in `probes.sql` the
+two engines agree on every verdict and every redundant leaf. On the 751
+predicates in `harvested.sql`, taken from the engines' own simplifier tests,
+every unsatisfiable, valid, and redundant-leaf verdict of either engine holds
+on that script's data. The two differ there only where Z3 reasons over real
+numbers and `online` treats a decimal as opaque, and in how a literal TRUE or
+FALSE leaf is reported. Fourier-Motzkin is the one procedure there whose worst case is
 exponential in a way that matters at query size; simplex ([Dutertre and de
 Moura 2006](https://link.springer.com/doi/10.1007/11817963_11)) is what a
 production engine would use for that class.
@@ -53,7 +57,7 @@ checks, and the 128-way OR of primary-key equalities 384, since each leaf
 costs about two checks on a formula no larger than the original. The
 consensus predicate `(p AND q) OR (NOT p AND r) OR (q AND r)` takes 52.
 
-## 1. Goal: which question the simplifier answers
+## 1. Verdict: what the simplifier should conclude
 
 | Value | Question | Example |
 |---|---|---|
@@ -61,6 +65,7 @@ consensus predicate `(p AND q) OR (NOT p AND r) OR (q AND r)` takes 52.
 | Valid | is it true for every row? | `x > 5 OR x <= 5` on a NOT NULL column |
 | Implied atom | does the rest imply one atom, so it can be dropped? | `x > 5 AND x > 3` |
 | Equivalent and smaller | is there a shorter equivalent? | `(x = 1 AND p) OR (x = 1 AND q)` to `x = 1 AND (p OR q)` |
+| Satisfiable | nothing to simplify: a control for the cost of planning | bounds and exclusions over x, y, z, and w, at each size on the scale axis |
 
 Source: satisfiability, implication, and equivalence of conjunctive
 comparison predicates are the three problems Guo, Sun, and Weiss study
@@ -102,6 +107,7 @@ linear arithmetic in chapter 5). Mapping SQL atoms onto them is ours.
 | Equality with uninterpreted functions | `x % 2 = 0 AND x % 2 = 1`; `lower(s) = 'a' AND lower(s) = 'b'` | congruence closure ([Nelson and Oppen, JACM 1980](https://web.eecs.umich.edu/~weimerw/2011-6610/reading/nelson-oppen-congruence.pdf)) | O(n log n); treats each function as opaque, so it sees `lower(s) = 'ABC'` is false only with a fact about the range of `lower()` |
 | Linear arithmetic, reals | `x + 1 > 5 AND x < 3`; `x + y > 10 AND x < 2 AND y < 2` | simplex adapted for DPLL(T) ([Dutertre and de Moura, CAV 2006](https://link.springer.com/doi/10.1007/11817963_11)) | polynomial in theory, simplex in practice |
 | Linear arithmetic, integers | `2 * x = 3`; `x + y = 1 AND x - y = 0` | the Omega test ([Pugh, Supercomputing 1991](https://www.cs.utexas.edu/%7Epingali/CS395T/2009fa/papers/omega.pdf)) | NP-complete; exponential worst case, low-order polynomial on the common cases Pugh reports |
+| Ground: no columns | `'12' = '13'`; `1 IS NULL`; `TRUE <> FALSE` | evaluate it | linear in the leaf's size; ordering strings depends on the collation |
 | Strings and LIKE | `s LIKE '%123%' AND NOT s LIKE '%12%'`; `s LIKE 'a%' AND s LIKE 'b%'` | patterns as automata; Petersen classifies the complexity of LIKE nonemptiness and equivalence ([arXiv 2019](https://arxiv.org/pdf/1903.06195)) | partial: some of Petersen's bounds are open, and containment between LIKE patterns has no direct result we found |
 
 Correction to the outline's framing: integers make satisfiability NP-hard
@@ -115,13 +121,17 @@ probe that tests whether an engine tightens bounds, and not a hard case.
 |---|---|
 | Two-valued: NOT NULL columns | `x > 5 OR x <= 5` is valid |
 | Three-valued: nullable columns | the same predicate is unknown when `x` is NULL, so not valid |
+| Null-tolerant operators | `x IS DISTINCT FROM 5`, `(x > 5) IS NOT TRUE`, and `(x + y) IS NULL` are TRUE or FALSE on every row, so `x > 5 OR (x > 5) IS NOT TRUE` is valid on a nullable column |
 
 Source: SQL conditions in the select-from-where fragment with subqueries
 and set operations can be evaluated under two-valued logic after a
 translation ([Guagliardo and Libkin, PVLDB 2017](https://www.pure.ed.ac.uk/ws/files/46755003/Guagliardo_Libkin_2017_A_Formal_Semantics.pdf)).
 
 Best known: translate to two-valued logic, then use the procedure for the
-atoms' theory. This axis is where a simplifier can return a wrong answer
+atoms' theory. The translation gives each condition a formula for TRUE and one
+for FALSE, which is what lets the null-tolerant operators read them: `c IS NOT
+TRUE` is the negation of c's TRUE formula, and `a IS NOT DISTINCT FROM b` is
+"both NULL, or neither NULL and equal". This axis is where a simplifier can return a wrong answer
 rather than miss a rewrite, so probes on this axis rely on `result` assertions more
 than on rows read.
 
@@ -133,6 +143,7 @@ than on rows read.
 | Inside one OR arm | `(x > 5 AND x < 3) OR id = 7` |
 | Visible only after distributing | `(x = 1 OR x = 2) AND (x = 3 OR x = 4)` |
 | Needs a case split | `(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1` |
+| Inside a conditional term | `CASE WHEN x > 5 THEN x ELSE 5 END < 3`; `COALESCE(n, 5) < 3 AND n > 5` |
 
 The four values are ours. What grounds them: converting to OR-of-ANDs can
 grow a formula exponentially, while Tseitin's encoding gives a linear-size
@@ -140,9 +151,12 @@ equisatisfiable AND-of-ORs by naming each subformula
 ([Tseitin 1968](https://yurichev.com/mirrors/SAT/Tseitin/Tseitin1968_en.pdf)),
 and DPLL(T) handles any boolean structure over theory atoms directly
 ([Nieuwenhuis, Oliveras, and Tinelli 2006](https://homepage.cs.uiowa.edu/~tinelli/papers/NieOT-JACM-06.pdf)).
+A CASE or COALESCE inside a term hides boolean structure in the term itself;
+lifting it out, as SMT solvers eliminate term if-then-else, turns it into the
+ORs DPLL(T) already handles, at the cost of one copy of the leaf per branch.
 
 Best known: DPLL(T) makes the structure axis disappear for the
-satisfiability and implication goals: a contradiction under an OR or after a
+unsatisfiable, valid, and implied verdicts: a contradiction under an OR or after a
 case split costs the same search as one at the top level, up to the
 worst-case exponent.
 
@@ -189,8 +203,34 @@ axis 1 are the reference: redundancy removal is a linear number of solver
 calls (Dillig, Dillig, and Aiken), while exact minimization is Σ2P-complete
 (Umans).
 
+## Composed probes
+
+`probes.sql` changes one axis at a time, which shows whether an engine has
+each rule but not whether its rules compose. A rule-based simplifier
+matches each rule against the predicate as written, so an opportunity that
+another rewrite or a surrounding context has to expose first can go unseen.
+`composed.sql` takes eleven seeds from `probes.sql` (nine contradictions,
+an implied atom, and a valid OR) and changes five axes at once:
+
+| Axis | Values |
+|---|---|
+| Seed | bounds, int-bounds, in, bounds-ne, diff, euf, lin-int, like, prop, implied, valid |
+| Form | top; beside `AND y >= 0`; beside `OR id = 7`; written as NOT of its negation; each atom ORed with `id = 7`, so the arm shows only after factoring |
+| Nulls | `x`, or the nullable `n` in its place |
+| Premise | none, or the second atom ORed with `length(s) > 5`, which only CHECK (length(s) <= 5) rules out |
+| Depth | the rewrites the first atom needs before the seed shows: none; alias (`x` moved to `w` with `x = w`); then fold (`w` becomes `w + 0`); then flip (`w > 5` becomes `NOT (w <= 5)`) |
+
+Every pair of values from two axes appears in at least one probe: a
+pairwise covering array ([Cohen, Dalal, Fredman, and Patton, IEEE TSE
+1997](https://doi.org/10.1109/32.605761)), chosen greedily, which gives 54
+probes where the full product would give 880. Pairs are the target because
+most failures in field studies need no more than two factors to interact
+([Kuhn, Wallace, and Gallo, IEEE TSE 2004](https://doi.org/10.1109/TSE.2004.24)).
+A context can change the verdict (a valid OR on a nullable column is no
+longer valid), so Z3 labels each probe's verdict rather than the seed.
+
 Results of running the probes on twelve engines are in
-`README.md`.
+[`README.md`](../../README.md).
 
 ## Caveats
 

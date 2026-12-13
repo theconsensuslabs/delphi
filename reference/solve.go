@@ -795,8 +795,8 @@ func (r *Reference) stringsConsistent(ls []lit) bool {
 	return true
 }
 
-// likeMatch reports whether s matches the LIKE pattern p, as reference.py's
-// regular expression does: % is .*, _ is ., and neither matches a newline.
+// likeMatch reports whether s matches the LIKE pattern p: % matches any run
+// of characters and _ any one, and neither matches a newline.
 func likeMatch(p, s string) bool {
 	pi, si := 0, 0
 	starP, starS := -1, 0

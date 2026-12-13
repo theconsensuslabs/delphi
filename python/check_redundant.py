@@ -6,7 +6,7 @@ VERDICTS is delphi -json output from the online or z3 reference on
 PROBES. For every verdict "redundant: LEAF, as V", the leaf is replaced by V
 in the SQL text and DuckDB counts both predicates over the probes' table;
 the counts must match. Agreement between the two references cannot catch a
-wrong verdict, since both read the predicate through reference.py's parser.
+wrong verdict, since both read the predicate through translate.py's parser.
 A count is a necessary check only: it covers the rows in the table, not
 every table.
 
@@ -25,7 +25,7 @@ from sqlglot import exp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from oracle import sql_leaves
-from reference import where
+from translate import where
 
 # The build delphi pins, else whatever is on PATH.
 DUCKDB = os.path.expanduser("~/.cache/delphi/duckdb/duckdb")

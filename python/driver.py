@@ -1,5 +1,5 @@
 """Plans and runs queries on Hyper, MongoDB, and Elasticsearch for delphi,
-and decides them with the reference procedures in reference.py.
+translates them for the Go reference, and decides them with Z3.
 
     python driver.py <hyper|mongodb|elasticsearch|reference> <endpoint> <dir>
 
@@ -30,7 +30,7 @@ from sqlglot import exp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oracle
-import reference
+import translate
 
 
 class QueryError(Exception):
@@ -106,7 +106,7 @@ def elastic_booleans(query):
   where = tree.args.get("where")
   if where is None:
     return query
-  for c in [c for c in where.find_all(exp.Column) if reference.bare_boolean(c)]:
+  for c in [c for c in where.find_all(exp.Column) if translate.bare_boolean(c)]:
     c.replace(exp.EQ(this=c.copy(), expression=exp.true()))
   return tree.sql()
 
@@ -207,7 +207,7 @@ def mongo_leaf(node):
   if isinstance(node, exp.In) and isinstance(node.this, exp.Column):
     return {mongo_field(node.this): {"$in": [mongo_literal(v) for v in node.expressions]}}
   if isinstance(node, exp.Like) and isinstance(node.this, exp.Column):
-    return {mongo_field(node.this): {"$regex": "^" + reference.like_regex(mongo_literal(node.expression)) + "$"}}
+    return {mongo_field(node.this): {"$regex": "^" + translate.like_regex(mongo_literal(node.expression)) + "$"}}
   if isinstance(node, exp.Is) and isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Null):
     return {mongo_field(node.this): None}
   if isinstance(node, exp.Between) and isinstance(node.this, exp.Column):
@@ -316,22 +316,18 @@ def elasticsearch(endpoint, directory):
 
 
 def decide(endpoint, directory):
-  """reference.py's procedures, which decide the predicate without data, or
-  oracle.py's Z3: `online` counts theory checks as work, `oracle` counts none.
-  `tree` decides nothing: its plan is one line, the literal tree as JSON, for
-  the Go port in reference/."""
+  """`tree` decides nothing: its plan is one line, the literal tree as JSON,
+  for the Go reference in reference/. `oracle` decides the predicate without
+  data with oracle.py's Z3, and counts no work."""
   declared = [None]
 
   def setup(text):
-    declared[0] = reference.schema(text)
+    declared[0] = translate.schema(text)
 
   def run(query):
     if endpoint == "tree":
-      return [json.dumps(reference.tree(query, declared[0]))], [], None, None, False
-    if endpoint == "online":
-      lines, used, checks, unsat = reference.online(query, declared[0])
-    else:
-      lines, used, checks, unsat = oracle.oracle(query, declared[0])
+      return [json.dumps(translate.tree(query, declared[0]))], [], None, None, False
+    lines, used, checks, unsat = oracle.oracle(query, declared[0])
     return lines, used, None, checks if used else None, unsat
 
   return setup, run, lambda: None

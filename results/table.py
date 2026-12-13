@@ -1,8 +1,11 @@
-"""table.py RESULTS: the README's results table, graded from delphi's JSON.
+"""table.py RESULTS [PROBES]: the README's results table, graded from delphi's JSON.
 
 RESULTS holds ENGINE.jsonl for every engine, online.jsonl, and
-online-nocheck.jsonl, as run.sh writes them. Each cell compares the engine's
-plan with the best plan the reference shows is possible."""
+online-nocheck.jsonl, as run.sh writes them for PROBES (default
+probes.sql). Each cell compares the engine's plan with the best plan the
+reference shows is possible. For composed.sql a second table gives, for each
+value of each axis, how many of the probes judged each engine planned
+optimally."""
 import json
 import os
 import sys
@@ -66,14 +69,19 @@ def mark(r, or_arm):
   return "."
 
 
-def main(results):
-  probes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../probes/probes.sql")
+# The axes the composed probes vary, in the order the summary lists them.
+AXES = ["seed", "form", "nulls", "premise", "depth"]
+
+
+def main(results, probes_name="probes.sql"):
+  probes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../probes/boolean-minimization", probes_name)
   engines = [e for e, _ in ENGINES]
   data = {e: load(results, e) for e in engines}
   online = load(results, "online")
   nocheck = load(results, "online-nocheck")
   left = grades(results, engines, NO_PREMISE["check"])
   score = {e: [0, 0] for e in engines}
+  by_axis = {}
   names = []
   for e, name in ENGINES:
     words = name.split(" ", 1)
@@ -89,9 +97,11 @@ def main(results):
     if pred in REDUNDANT or pred.startswith(REDUNDANT_PREFIXES):
       continue
     note = line.split("# ")[1] if "# " in line else ""
-    premise = dict(kv.split("=") for kv in note.split()).get("premise", "none")
+    axes = dict(kv.split("=") for kv in note.split())
+    premise = axes.get("premise", "none")
     o = online[q]["default"]["plan"]
-    or_arm = "form=or-arm" in note
+    # A composed probe in distribute form keeps an id = 7 arm once factored.
+    or_arm = axes.get("form") == "or-arm" or (axes.get("form") == "distribute" and "seed" in axes)
     on_check = premise == "check" or nocheck[q]["default"]["plan"] != o
     # What the best possible plan does, from the reference's verdict.
     if o[0] == "unsatisfiable":
@@ -147,13 +157,27 @@ def main(results):
       if p not in ("➖ baseline", "➖ not shown", "n/a"):
         score[e][1] += 1
         score[e][0] += p.startswith("✅") or i.startswith("✅")
+        for axis in AXES:
+          if "seed" in axes:
+            cell = by_axis.setdefault((axis, axes[axis]), {}).setdefault(e, [0, 0])
+            cell[1] += 1
+            cell[0] += p.startswith("✅") or i.startswith("✅")
       cells.append(p if p == i else "%s plain, %s indexed" % (p.split()[0], i.split()[0]))
     shown = pred if len(pred) < 60 else pred[:57] + "..."
     print("| `%s` | %s | %s | %s |" % (shown, " | ".join(cells), o[0], len(o) - 1 if len(o) > 1 else "none"))
   print("| **Optimal, of the probes judged** | " + " | ".join("%d of %d" % tuple(score[e]) for e in engines) + " | | |")
+  if by_axis:
+    print()
+    print("| Axis value | " + " | ".join(names) + " |")
+    print("|---|" + "---|" * len(ENGINES))
+    for axis in AXES:
+      for (a, value), cells in by_axis.items():
+        if a == axis:
+          print("| %s=%s | %s |" % (axis, value, " | ".join(
+            "%d of %d" % tuple(cells[e]) if e in cells else "none judged" for e in engines)))
 
 
 if __name__ == "__main__":
-  if len(sys.argv) != 2:
-    sys.exit("usage: table.py RESULTS")
-  main(sys.argv[1])
+  if len(sys.argv) not in (2, 3):
+    sys.exit("usage: table.py RESULTS [PROBES]")
+  main(*sys.argv[1:])

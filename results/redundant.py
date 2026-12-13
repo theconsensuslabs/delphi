@@ -6,7 +6,7 @@ import json, os, re, subprocess, tempfile
 COLS = "x y z w s n p q r id".split()
 MENTION = re.compile(r"(?<![A-Za-z0-9_])(?:scan_)?(?:%s)(?![A-Za-z0-9_(])" % "|".join(COLS))
 SQLITE = os.path.expanduser("~/.cache/delphi/sqlite/sqlite3")
-BOOLEAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../probes")
+BOOLEAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../probes/boolean-minimization")
 SEEKS = {"SeekGE", "SeekGT", "SeekLE", "SeekLT", "IdxGE", "IdxGT", "IdxLE", "IdxLT"}
 # Variants each column reads from another engine's results, renamed.
 RENAME = {

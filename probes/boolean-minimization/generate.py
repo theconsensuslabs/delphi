@@ -1,17 +1,23 @@
 """Writes the predicate simplification probes for delphi.
 
   generate.py probes            rewrites probes.sql beside this file
-  generate.py scale DIRECTORY   writes one file per scale family into DIRECTORY
+  generate.py composed          rewrites composed.sql beside this file
+  generate.py scale DIRECTORY [deep]
+                                writes one file per scale family into
+                                DIRECTORY, as balanced trees or, with deep,
+                                as left-deep chains
 
 Each expected result comes from a three-valued evaluator over the data
 definition below, not from any engine. Run it with the delphi driver's
 Python, which has sqlglot: ~/.cache/delphi/venv/bin/python generate.py.
 """
 import os
-import re
 import sys
 import sqlglot
 from sqlglot import exp
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+import evaluate  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINES = ["calcite", "clickhouse", "cockroach", "datafusion", "elasticsearch", "hyper", "mariadb", "mongodb",
@@ -21,15 +27,20 @@ HEADER = """-- Predicate simplification probes for delphi, laid out on the seven
 -- in probe-axes.md. Each probe varies one axis from the base probe,
 -- `x > 5 AND x < 3`, and its note gives every coordinate:
 --
---   goal     unsat, valid, implied (an atom the rest implies), or smaller
+--   verdict  unsat, valid, implied (an atom the rest implies), smaller,
+--            or sat (nothing to simplify)
 --   theory   prop (opaque booleans), bounds (one column against constants),
 --            bounds-ne (with <>), int-bounds (needs integer tightening),
 --            diff (differences between columns), diff-ne (with <>), euf
 --            (functions as opaque terms), euf+range (needs what lower()
---            returns), lin-real, lin-int, string, like, a + of two, or
---            combination (needs two theories to exchange equalities)
---   nulls    no (NOT NULL columns), yes (a nullable column), or literal
---   form     top, or-arm, distribute, or split
+--            returns), lin-real, lin-int, string, like, a + of two,
+--            combination (needs two theories to exchange equalities), or
+--            ground (no columns, decided by evaluating it)
+--   nulls    no (NOT NULL columns), yes (a nullable column), literal, or
+--            tolerant (an operator that is TRUE or FALSE on NULL, such as
+--            IS DISTINCT FROM, IS NOT TRUE, or IS NULL of an expression)
+--   form     top, or-arm, distribute, split, or conditional (inside a CASE
+--            or COALESCE term)
 --   width    the size of the smallest contradictory or implying subset
 --   premise  none, not-null, or check
 --   atoms    the number of atoms
@@ -58,78 +69,36 @@ ANALYZE t;
 ---
 """
 
-ROWS = [dict(id=i, x=i % 1000, y=i * 7 % 1000, z=i * 13 % 1000, w=i * 17 % 1000,
-             n=None if i % 10 == 0 else i % 1000, p=i % 2 == 0, q=i % 3 == 0, r=i % 5 == 0, s=str(i))
-        for i in range(1, 10001)]
-
-
-def value(n, row):
-  if isinstance(n, exp.Paren):
-    return value(n.this, row)
-  if isinstance(n, exp.Column):
-    return row[n.name]
-  if isinstance(n, exp.Null):
-    return None
-  if isinstance(n, exp.Literal):
-    return n.this if n.is_string else int(n.this)
-  if isinstance(n, exp.Neg):
-    v = value(n.this, row)
-    return None if v is None else -v
-  if isinstance(n, exp.Lower):
-    v = value(n.this, row)
-    return None if v is None else v.lower()
-  if isinstance(n, exp.Length):
-    v = value(n.this, row)
-    return None if v is None else len(v)
-  ops = {exp.Add: lambda a, b: a + b, exp.Sub: lambda a, b: a - b, exp.Mul: lambda a, b: a * b, exp.Mod: lambda a, b: a % b}
-  if type(n) in ops:
-    a, b = value(n.this, row), value(n.expression, row)
-    return None if a is None or b is None else ops[type(n)](a, b)
-  return truth(n, row)
-
-
-def truth(n, row):
-  """SQL's three-valued logic: True, False, or None for unknown."""
-  if isinstance(n, exp.Paren):
-    return truth(n.this, row)
-  if isinstance(n, exp.Not):
-    v = truth(n.this, row)
-    return None if v is None else not v
-  if isinstance(n, exp.And):
-    a, b = truth(n.this, row), truth(n.expression, row)
-    return False if a is False or b is False else None if a is None or b is None else True
-  if isinstance(n, exp.Or):
-    a, b = truth(n.this, row), truth(n.expression, row)
-    return True if a is True or b is True else None if a is None or b is None else False
-  if isinstance(n, exp.Column):
-    return row[n.name]
-  if isinstance(n, exp.Boolean):
-    return n.this
-  if isinstance(n, exp.Is):
-    return value(n.this, row) is None
-  if isinstance(n, exp.In):
-    v = value(n.this, row)
-    items = [value(e, row) for e in n.expressions]
-    if v is None:
-      return None
-    return True if v in items else None if None in items else False
-  if isinstance(n, exp.Like):
-    v = value(n.this, row)
-    pattern = "".join(".*" if ch == "%" else "." if ch == "_" else re.escape(ch) for ch in n.expression.this)
-    return None if v is None else re.fullmatch(pattern, v, re.S) is not None
-  compare = {exp.EQ: lambda a, b: a == b, exp.NEQ: lambda a, b: a != b, exp.LT: lambda a, b: a < b,
-             exp.LTE: lambda a, b: a <= b, exp.GT: lambda a, b: a > b, exp.GTE: lambda a, b: a >= b}
-  a, b = value(n.this, row), value(n.expression, row)
-  return None if a is None or b is None else compare[type(n)](a, b)
+PROBES_INTRO = HEADER[:HEADER.index("-- Every engine loads")]
+COMPOSED_INTRO = """-- Composed predicate simplification probes for delphi. Each takes one
+-- opportunity from probes.sql (the seed) and changes several axes of
+-- probe-axes.md at once, so it passes only when the engine's rules compose.
+-- Every pair of values of the five axes below appears in at least one probe.
+-- The note gives each probe's coordinates:
+--
+--   seed     the opportunity: bounds, int-bounds, in, bounds-ne, diff, euf,
+--            lin-int, like, or prop (each unsatisfiable), implied, or valid
+--   verdict  what Z3 concludes about the whole predicate: unsat, valid,
+--            redundant (some leaf can become TRUE or FALSE), or sat
+--   form     top; conjunct (beside y >= 0); or-arm (beside OR id = 7);
+--            demorgan (written as NOT of its negation); or distribute (each
+--            atom ORed with id = 7, so the arm shows only after factoring)
+--   nulls    no, or yes (x becomes the nullable n)
+--   premise  none, or check (the second atom ORed with length(s) > 5, which
+--            CHECK (length(s) <= 5) rules out)
+--   depth    how many rewrites the first atom needs before the seed shows:
+--            alias (x moved to w with x = w), fold (w becomes w + 0), and
+--            flip (x > 5 becomes NOT (x <= 5)), in that order
+--
+"""
 
 
 def count(predicate):
   node = sqlglot.parse_one("SELECT count(*) FROM t WHERE " + predicate).args["where"].this
-  return sum(1 for row in ROWS if truth(node, row) is True)
+  return evaluate.count(node, evaluate.ROWS["probes.sql"])
 
 
-
-BASE = dict(goal="unsat", theory="bounds", nulls="no", form="top", width="2", premise="none", atoms="2")
+BASE = dict(verdict="unsat", theory="bounds", nulls="no", form="top", width="2", premise="none", atoms="2")
 
 
 def assertion(predicate, check):
@@ -149,11 +118,16 @@ def chain(n, start, op="<", var="x"):
   return " AND ".join("%s %s %d" % (var, op, start + k) for k in range(n))
 
 
+SHAPE = "balanced"
+
+
 def tree(op, items):
   """items joined by op as a balanced tree, so n atoms nest about log2(n)
-  deep: SQLite rejects an expression nested more than 1,000 deep, which a
-  left-deep chain of 1,000 atoms reaches."""
+  deep, or with SHAPE "deep" as a left-deep chain n deep. SQLite rejects an
+  expression nested more than 1,000 deep."""
   items = list(items)
+  if SHAPE == "deep":
+    return (" %s " % op).join(items)
   while len(items) > 1:
     items = ["(%s %s %s)" % (items[k], op, items[k + 1]) if k + 1 < len(items) else items[k]
              for k in range(0, len(items), 2)]
@@ -185,18 +159,18 @@ def write_probes():
   section("Base: an unsatisfiable pair of bounds on one column.")
   probe("x > 5 AND x < 3", "empty")
 
-  section("Goal: which question the simplifier answers.")
-  probe("x > 5 OR x <= 5", goal="valid")
-  probe("x > 5 AND x > 3", goal="implied")
-  probe("s LIKE '%123%' AND s LIKE '%12%'", goal="implied", theory="like")
-  probe("s LIKE '%12%' AND s LIKE '%12%'", goal="implied", theory="like")
-  probe("s LIKE '%99%' OR s LIKE '%99%'", goal="implied", theory="like", form="or-arm")
-  probe("x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')", goal="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
-  probe("x = 1 OR (x = 1 AND s LIKE '%99%')", goal="smaller", theory="bounds+like", form="or-arm", width="1", atoms="3")
-  probe("(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')", goal="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
-  probe("(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')", goal="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
-  probe("(p AND q) OR (NOT p AND r) OR (q AND r)", goal="smaller", theory="prop", form="or-arm", width="3", atoms="6")
-  probe("x = 0 OR x = 6 OR x = 12 OR x = 18", goal="smaller", form="or-arm", width="1", atoms="4")
+  section("Verdict: what the simplifier should conclude.")
+  probe("x > 5 OR x <= 5", verdict="valid")
+  probe("x > 5 AND x > 3", verdict="implied")
+  probe("s LIKE '%123%' AND s LIKE '%12%'", verdict="implied", theory="like")
+  probe("s LIKE '%12%' AND s LIKE '%12%'", verdict="implied", theory="like")
+  probe("s LIKE '%99%' OR s LIKE '%99%'", verdict="implied", theory="like", form="or-arm")
+  probe("x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
+  probe("x = 1 OR (x = 1 AND s LIKE '%99%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="3")
+  probe("(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
+  probe("(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
+  probe("(p AND q) OR (NOT p AND r) OR (q AND r)", verdict="smaller", theory="prop", form="or-arm", width="3", atoms="6")
+  probe("x = 0 OR x = 6 OR x = 12 OR x = 18", verdict="smaller", form="or-arm", width="1", atoms="4")
 
   section("Atom theory: what the atoms mean.")
   probe("p AND NOT p", "empty", theory="prop")
@@ -215,6 +189,7 @@ def write_probes():
   probe("s LIKE '%123%' AND NOT s LIKE '%12%'", "empty", theory="like")
   probe("s LIKE '1%' AND s LIKE '2%'", "empty", theory="like")
   probe("s = '12' AND s LIKE '%3%'", "empty", theory="string+like")
+  probe("'12' = '13'", "empty", theory="ground", width="1", atoms="1")
 
   section("Theory combination: the contradiction needs facts from two theories.")
   probe("x = 3 AND x % 2 = 0", "empty", theory="combination")
@@ -223,12 +198,16 @@ def write_probes():
 
   section("Truth values: n is NULL on every tenth row; the other columns are NOT NULL.")
   probe("n > 5 AND n < 3", "empty", nulls="yes")
-  probe("n > 5 OR n <= 5", goal="valid", nulls="yes")
-  probe("NOT (n = 1) OR n = 1", goal="valid", theory="bounds-ne", nulls="yes")
-  probe("n IS NULL OR n IS NOT NULL", goal="valid", nulls="yes")
+  probe("n > 5 OR n <= 5", verdict="valid", nulls="yes")
+  probe("NOT (n = 1) OR n = 1", verdict="valid", theory="bounds-ne", nulls="yes")
+  probe("n IS NULL OR n IS NOT NULL", verdict="valid", nulls="yes")
   probe("n <> n", "empty", theory="diff", nulls="yes", width="1", atoms="1")
   probe("n = 1 AND n IS NULL", "empty", nulls="yes")
   probe("x NOT IN (1, NULL)", "empty", nulls="literal", width="1", atoms="2")
+  probe("(n > 5) IS TRUE AND (n < 3) IS TRUE", "empty", nulls="tolerant")
+  probe("n > 5 OR (n > 5) IS NOT TRUE", verdict="valid", nulls="tolerant")
+  probe("n IS NOT DISTINCT FROM 5 AND n IS DISTINCT FROM 5", "empty", theory="bounds-ne", nulls="tolerant")
+  probe("(n + x) IS NULL AND n IS NOT NULL", "empty", theory="prop", nulls="tolerant")
 
   section("Structure: how far the contradiction sits from the top-level AND.")
   probe("(x > 5 AND x < 3) OR id = 7", "signal", form="or-arm", atoms="3")
@@ -237,6 +216,8 @@ def write_probes():
   probe("x >= 10 AND (x < 3 OR x < 7)", "empty", form="distribute", atoms="3")
   probe("(x = 1 OR x = 2) AND (x = 3 OR x = 4)", "empty", form="distribute", atoms="4")
   probe("(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1", "empty", theory="bounds-ne", form="split", width="3", atoms="5")
+  probe("CASE WHEN x > 5 THEN x ELSE 5 END < 3", "empty", form="conditional")
+  probe("COALESCE(n, 5) < 3 AND n > 5", "empty", nulls="tolerant", form="conditional")
 
   section("Width: how many atoms the contradiction needs together.")
   probe("x > y AND y > 5 AND x < 3", "empty", theory="diff", width="3", atoms="3")
@@ -251,22 +232,166 @@ def write_probes():
   probe("x < 0 OR id = 7", "signal", premise="check", form="or-arm", width="1")
   # Column statistics cannot decide this one: they bound s, not length(s).
   probe("length(s) > 5", "empty", theory="euf", premise="check", width="1", atoms="1")
-  probe("x >= 0 AND id = 7", "signal", goal="implied", premise="check", width="1")
+  probe("x >= 0 AND id = 7", "signal", verdict="implied", premise="check", width="1")
 
   section("Ordinary filters: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.")
   for n in (2, 8, 32, 128):
-    probe(ordinary(n), goal="sat", form="top", width="0", atoms=str(n))
+    probe(ordinary(n), verdict="sat", form="top", width="0", atoms=str(n))
 
   section("Scale: the same shapes with more atoms.")
   for n in (8, 32, 128):
     probe("x < 1 AND " + chain(n - 1, 1, ">"), "empty", atoms=str(n))
   for n in (8, 32, 128):
-    probe(chain(n, 1, ">"), goal="implied", atoms=str(n))
+    probe(chain(n, 1, ">"), verdict="implied", atoms=str(n))
   for n in (8, 32, 128):
-    probe(" OR ".join("id = %d" % (1 + 5 * k) for k in range(n)), goal="smaller", form="or-arm", width="1", atoms=str(n))
+    probe(" OR ".join("id = %d" % (1 + 5 * k) for k in range(n)), verdict="smaller", form="or-arm", width="1", atoms=str(n))
 
   open(os.path.join(HERE, "probes.sql"), "w").write(HEADER + "\n".join(out) + "\n")
   print(len([l for l in out if not l.startswith("--")]), "probes")
+
+
+# Composed probes: each seed is one opportunity from probes.sql, placed in a
+# context and reached through rewrites, so a probe passes only when the
+# engine's rules work together. Every pair of axis values appears in at least
+# one probe (a pairwise covering array, chosen greedily), and z3 labels each
+# probe's verdict, since a context can change it.
+SEEDS = {
+  "bounds": ("AND", ["x > 5", "x < 3"]),
+  "int-bounds": ("AND", ["x > 1", "x < 2"]),
+  "in": ("AND", ["x IN (1, 2)", "x IN (3, 4)"]),
+  "bounds-ne": ("AND", ["x = 1", "x <> 1"]),
+  "diff": ("AND", ["x < y", "y < x"]),
+  "euf": ("AND", ["x % 2 = 0", "x % 2 = 1"]),
+  "lin-int": ("AND", ["x + y = 1", "x - y = 0"]),
+  "like": ("AND", ["s LIKE '1%'", "s LIKE '2%'"]),
+  "prop": ("AND", ["p", "NOT p"]),
+  "implied": ("AND", ["x > 5", "x > 3"]),
+  "valid": ("OR", ["x > 5", "x <= 5"]),
+}
+FORMS = ["top", "conjunct", "or-arm", "demorgan", "distribute"]
+STEPS = ["alias", "fold", "flip"]
+NEGATE = {exp.GT: exp.LTE, exp.GTE: exp.LT, exp.LT: exp.GTE, exp.LTE: exp.GT, exp.EQ: exp.NEQ, exp.NEQ: exp.EQ}
+
+
+def with_column(atom, old, new):
+  """atom with every column old replaced by the SQL new."""
+  def swap(n):
+    if not (isinstance(n, exp.Column) and n.name == old):
+      return n
+    term = sqlglot.parse_one(new)
+    return exp.Paren(this=term) if isinstance(term, exp.Binary) else term
+  return sqlglot.parse_one(atom).transform(swap).sql()
+
+
+def flip(atom):
+  """atom written as NOT of its complement: x > 5 as NOT (x <= 5)."""
+  n = sqlglot.parse_one(atom)
+  if type(n) in NEGATE:
+    inner = NEGATE[type(n)](this=n.this, expression=n.expression).sql()
+  elif isinstance(n, (exp.In, exp.Like)):
+    inner = "NOT " + n.sql()
+  else:
+    inner = "NOT (%s)" % n.sql()
+  return "NOT (%s)" % inner
+
+
+def compose(seed, form, nulls, premise, depth):
+  """The probe's predicate and the rewrites used, or None when the
+  combination cannot be built. nulls, alias, and fold rewrite the subject
+  column x. alias narrows the predicate, which keeps an AND's verdict but
+  not an OR's, and the premise only matters to an unsatisfiable seed."""
+  op, (a, b) = SEEDS[seed]
+  subject = "x" if any(c.name == "x" for c in sqlglot.parse_one(a).find_all(exp.Column)) else None
+  if nulls == "yes" and subject is None:
+    return None
+  if premise == "check" and seed in ("implied", "valid"):
+    return None
+  if nulls == "yes":
+    a, b, subject = with_column(a, "x", "n"), with_column(b, "x", "n"), "n"
+  if premise == "check":
+    b = "(%s OR length(s) > 5)" % b
+  usable = {"alias": subject is not None and op == "AND", "fold": subject is not None, "flip": True}
+  steps = [s for s in STEPS if usable[s]][:depth]
+  if len(steps) < depth:
+    return None
+  column, extra = subject, []
+  for step in steps:
+    if step == "alias":
+      a, extra, column = with_column(a, column, "w"), ["%s = w" % subject], "w"
+    elif step == "fold":
+      a = with_column(a, column, "%s + 0" % column)
+    else:
+      a = flip(a)
+  a = " AND ".join(["(%s)" % a] + extra) if extra else a
+  if form == "demorgan":
+    other = "OR" if op == "AND" else "AND"
+    return "NOT (NOT (%s) %s NOT (%s))" % (a, other, b), steps
+  if form == "distribute":
+    if op != "AND":
+      return None
+    return "(%s OR id = 7) AND (%s OR id = 7)" % (a, b), steps
+  p = "%s %s %s" % (a, op, b)
+  if form == "conjunct":
+    return "(%s) AND y >= 0" % p, steps
+  if form == "or-arm":
+    return "(%s) OR id = 7" % p, steps
+  return p, steps
+
+
+def covering(axes, build):
+  """Combinations of axis values, one per probe, so that every pair of
+  values that some buildable combination holds appears together at least
+  once. Greedy: take the combination that covers the most pairs not yet
+  covered, first in axis order on a tie."""
+  import itertools
+  names = list(axes)
+  combos = [dict(zip(names, vs)) for vs in itertools.product(*axes.values())]
+  combos = [c for c in combos if build(c) is not None]
+  pairs = lambda c: {((i, c[i]), (j, c[j])) for i, j in itertools.combinations(names, 2)}
+  left = set().union(*map(pairs, combos))
+  chosen = []
+  while left:
+    best = max(combos, key=lambda c: len(pairs(c) & left))
+    chosen.append(best)
+    left -= pairs(best)
+  return chosen
+
+
+def verdict(predicate, declared):
+  import oracle
+  lines, _, _, _ = oracle.oracle("SELECT count(*) FROM t WHERE " + predicate, declared)
+  if lines[0] in ("unsatisfiable", "valid"):
+    return {"unsatisfiable": "unsat", "valid": "valid"}[lines[0]]
+  return "redundant" if len(lines) > 1 else "sat"
+
+
+def write_composed():
+  import translate
+  declared = translate.schema(HEADER)
+  axes = {"seed": list(SEEDS), "form": FORMS, "nulls": ["no", "yes"], "premise": ["none", "check"],
+          "depth": [0, 1, 2, 3]}
+  build = lambda c: compose(c["seed"], c["form"], c["nulls"], c["premise"], c["depth"])
+  out = []
+  for c in sorted(covering(axes, build), key=lambda c: (c["depth"], list(SEEDS).index(c["seed"]), FORMS.index(c["form"]))):
+    predicate, steps = build(c)
+    v = verdict(predicate, declared)
+    under_or = c["form"] in ("or-arm", "distribute")
+    check = "empty" if v == "unsat" else "signal" if under_or and verdict_of_seed(c["seed"]) == "unsat" else ""
+    note = "seed=%s verdict=%s form=%s nulls=%s premise=%s depth=%d steps=%s" % (
+      c["seed"], v, c["form"], c["nulls"], c["premise"], c["depth"], "+".join(steps) or "none")
+    out.append("SELECT count(*) FROM t WHERE %s; -- assert %s # %s" % (predicate, assertion(predicate, check), note))
+  header = HEADER.replace(PROBES_INTRO, COMPOSED_INTRO)
+  open(os.path.join(HERE, "composed.sql"), "w").write(header + "\n".join(out) + "\n")
+  for engine in ENGINES:
+    for kind in ("composed.sql.", ):
+      link = os.path.join(HERE, kind + engine)
+      if os.path.exists(os.path.join(HERE, "probes.sql." + engine)) and not os.path.lexists(link):
+        os.symlink("probes.sql." + engine, link)
+  print(len(out), "composed probes")
+
+
+def verdict_of_seed(seed):
+  return {"implied": "implied", "valid": "valid"}.get(seed, "unsat")
 
 
 # Scale families: each shape at growing sizes. A family's work, time, or
@@ -342,7 +467,10 @@ if __name__ == "__main__":
   sys.setrecursionlimit(100000)
   if sys.argv[1:2] == ["probes"]:
     write_probes()
-  elif sys.argv[1:2] == ["scale"] and len(sys.argv) == 3:
+  elif sys.argv[1:2] == ["composed"]:
+    write_composed()
+  elif sys.argv[1:2] == ["scale"] and len(sys.argv) in (3, 4) and sys.argv[3:] in ([], ["deep"]):
+    SHAPE = "deep" if sys.argv[3:] else SHAPE
     write_scale(sys.argv[2])
   else:
     sys.exit(__doc__)

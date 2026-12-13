@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BOOLEAN = os.path.join(HERE, "../probes")
+BOOLEAN = os.path.join(HERE, "../probes/boolean-minimization")
 sys.path.insert(0, BOOLEAN)
 from generate import ordinary
 

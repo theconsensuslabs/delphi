@@ -32,7 +32,7 @@ var planTimers = map[string]planTimer{
 		}},
 	"mariadb": {"SHOW PROFILE stages optimizing, statistics, and preparing of EXPLAIN",
 		func(s *session, q string, n int) ([]float64, error) { return mysqlPlanTime(s, "EXPLAIN ", q, n) }},
-	"online-go": {"the Go port's Online() alone, parsing excluded", onlineGoPlanTime},
+	"online": {"the reference's Online() alone, parsing excluded", onlinePlanTime},
 }
 
 // runPlanTimes prints one JSON line per query and variant with the
@@ -219,8 +219,8 @@ func mysqlPlanTime(s *session, explain, query string, n int) ([]float64, error) 
 	return dropWarmup(times, n, out)
 }
 
-func onlineGoPlanTime(s *session, query string, n int) ([]float64, error) {
-	ref, err := loadGo(s, query)
+func onlinePlanTime(s *session, query string, n int) ([]float64, error) {
+	ref, err := loadTree(s, query)
 	if err != nil {
 		return nil, err
 	}
