@@ -24,7 +24,7 @@ ENGINES = ["calcite", "clickhouse", "cockroach", "datafusion", "elasticsearch", 
            "mysql", "sqlite"]
 
 HEADER = """-- Predicate simplification probes for delphi, laid out on the seven axes
--- in probe-axes.md. Each probe varies one axis from the base probe,
+-- in the README. Each probe varies one axis from the base probe,
 -- `x > 5 AND x < 3`, and its note gives every coordinate:
 --
 --   verdict  unsat, valid, implied (an atom the rest implies), smaller,
@@ -71,8 +71,8 @@ ANALYZE t;
 
 PROBES_INTRO = HEADER[:HEADER.index("-- Every engine loads")]
 COMPOSED_INTRO = """-- Composed predicate simplification probes for delphi. Each takes one
--- opportunity from probes.sql (the seed) and changes several axes of
--- probe-axes.md at once, so it passes only when the engine's rules compose.
+-- opportunity from probes.sql (the seed) and changes several of
+-- the README's axes at once, so it passes only when the engine's rules compose.
 -- Every pair of values of the five axes below appears in at least one probe.
 -- The note gives each probe's coordinates:
 --

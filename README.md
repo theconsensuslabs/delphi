@@ -10,20 +10,70 @@ databases. This helps us, for example, see how queries are optimized
 
 ```
 go build
-./delphi duckdb probes/probes.sql
-./delphi -run -variant plain -variant indexed:setup=probes/indexes.sql \
-  postgres probes/probes.sql
+./delphi duckdb probes/boolean-minimization/probes.sql
+./delphi -run -variant plain -variant indexed:setup=probes/boolean-minimization/indexes.sql \
+  postgres probes/boolean-minimization/probes.sql
 ```
 
 ## Boolean minimization probes
 
-## Results
+Each probe is `SELECT count(*) FROM t WHERE <predicate>` over 10,000 rows,
+where the predicate can be simplified: it is false on every row, true on
+every row, or has a leaf the rest implies. A planner that notices plans no
+scan, no filter, or a filter without that leaf. Every probe also asserts the
+right count, computed from how the rows are defined and not by any engine,
+so a simplification that changes the answer fails.
 
-Twelve engines ran `probes/probes.sql`, whose
-seven axes `probe-axes.md` defines and cites, each on a plain table and
-with secondary indexes on `x` and `p`. Each engine is the latest release of
-the newest major version, except MariaDB, whose 13.2 series is still a
-release candidate.
+`probes/boolean-minimization/probes.sql` starts from `x > 5 AND x < 3` and
+changes one axis at a time:
+
+| Axis | Values | Example |
+|---|---|---|
+| Verdict | unsatisfiable, valid, implied leaf, smaller equivalent, or satisfiable as a control | `x > 5 AND x > 3` |
+| Theory | opaque booleans; one column against constants, with `<>` or integer tightening; differences between columns; functions as opaque terms; linear arithmetic; strings and LIKE; constants only | `x < y AND y < x` |
+| Nulls | NOT NULL columns, a nullable column, NULL literals, or operators that are never unknown | `n > 5 OR n <= 5` |
+| Form | the top-level AND, an OR arm, visible only after distributing, a case split, or inside CASE or COALESCE | `(x > 5 AND x < 3) OR id = 7` |
+| Width | how many atoms the contradiction needs together | `x < y AND y < z AND z < x` |
+| Premise | none, NOT NULL, or a CHECK constraint | `x < 0` under `CHECK (x >= 0)` |
+| Atoms | 2 to 128 atoms of one shape | `x > 1 AND ... AND x > 128` |
+
+A contradiction inside an OR sits beside `id = 7`, so the right count is 1
+and the best plan is one primary-key lookup.
+
+`composed.sql` asks whether the rules compose. It takes eleven seeds from
+`probes.sql` and varies five axes at once: the form around the seed (top
+level, beside `AND y >= 0`, beside `OR id = 7`, as NOT of the negated
+seed, or each atom ORed with `id = 7`), a nullable column, a premise only
+the CHECK constraint rules out, and zero to three rewrites in front of the
+seed (aliasing `x` with `x = w`, then `w + 0`, then `NOT (w <= 5)` for
+`w > 5`). Every pair of values from two axes appears in some probe, a
+pairwise covering array, which takes 54 probes where the full product takes
+880.
+
+`generate.py` writes both scripts, and `generate.py scale` writes the large
+shapes in the Scale section.
+
+Two engines decide each probe without data, to show what is possible:
+
+- `online`, in the Go package `reference/`, runs the best known procedure
+  for each class that is cheap enough for a planner: DPLL(T) over the OR
+  structure, Bellman-Ford for bounds and differences, the Omega test's GCD
+  test and Fourier-Motzkin for linear arithmetic, congruence closure for
+  function terms, a sound fragment of LIKE containment, Guagliardo and
+  Libkin's two-valued translation for NULL, NOT NULL and CHECK as premises,
+  and the redundancy check of Dillig, Dillig, and Aiken (SAS 2010). Work
+  is counted in theory checks.
+- `z3` asks the Z3 SMT solver the same questions. It decides more classes
+  but costs too much per query, so it marks what is decidable at all.
+
+The two agree on every verdict and redundant leaf in `probes.sql`.
+
+### Results
+
+Twelve engines ran `probes.sql`, each on a plain table and with secondary
+indexes on `x` and `p`. Each engine is the latest release of the newest
+major version, except MariaDB, whose 13.2 series is still a release
+candidate.
 
 Versions: DuckDB v2.0.1 (Cyanoptera) 8d78114e90, SQLite 3.55.0, DataFusion
 56.0.0, ClickHouse 26.11.16.15, PostgreSQL 19.0 (Homebrew), MySQL 26.10.0,
@@ -32,7 +82,8 @@ v26.4.2, Elasticsearch 9.6.0, online (sqlglot) 30.40.0, and z3 (z3-solver)
 5.5.0.0.
 
 Each cell compares the engine with the best plan the reference shows is
-possible for that probe:
+possible. Where the plain and indexed tables differ, the cell shows both, as
+in "❌ plain, ✅ indexed".
 
 | Cell | Meaning |
 |---|---|
@@ -45,9 +96,6 @@ possible for that probe:
 | ⛔ wrong count | the engine returned the wrong number of rows |
 | 🚫 rejected | the engine refused the query |
 | n/a | the probe tests a premise the engine's setup cannot declare (Calcite, Hyper, DataFusion, MongoDB, and Elasticsearch take no CHECK constraint, and the last two have no NOT NULL), or the engine's query language has no equivalent: no MongoDB filter keeps SQL's meaning of `x IN (1, NULL)` |
-
-When the plain table and the indexed one differ, the cell shows both, as in
-"❌ plain, ✅ indexed".
 
 For a predicate with redundant leaves, the grade counts the column
 references left in the filter the engine prints, and compares that with the
@@ -62,33 +110,21 @@ holds the predicates Hyper cannot evaluate as a restriction on the scan.
 Where the redundancy rests
 on the CHECK constraint, an engine without one is n/a.
 
-The column for PostgreSQL with `constraint_exclusion` on uses
-`-variant exclusion:setup=constraint-exclusion.sql` on the plain table and
-`-variant exclusion-indexed:setup=constraint-exclusion-indexed.sql` with the
-indexes. The default setting,
-`partition`, skips the contradiction check on ordinary tables. The reference
-verdict is the online reference's, and `z3` agrees on every row. The
-redundant leaves are the ones the reference can replace by TRUE or FALSE,
-and `python/check_redundant.py` confirms each against data: replacing the
-leaf by the value the reference claims leaves DuckDB's count unchanged on
-every probe. The last row counts the probes where an engine is optimal with
-or without an index, out of the probes it was judged on. Cells marked ➖ or
-n/a are left out of that count.
+The PostgreSQL column with `constraint_exclusion` on adds
+`-variant exclusion:setup=constraint-exclusion.sql`, or
+`constraint-exclusion-indexed.sql` with the indexes; the default,
+`partition`, skips the check on ordinary tables. `python/check_redundant.py`
+confirms each redundant leaf against data: replacing it with the value the
+reference claims leaves DuckDB's count unchanged. The last row counts the
+probes where an engine is optimal with or without an index, leaving out ➖
+and n/a.
 
-The table leaves out 10 of the 68 probes, each graded the same on every
-engine as a row the table keeps: the four-column forms of the two width
-chains, the 8-atom ordinary filter, `(x = 1 OR x = 2) AND (x = 3 OR x = 4)`
-(the same as the IN lists above it), and the 8, 32, and 128-atom copies
-of the base contradiction and of the OR of primary keys. All 68 still run,
-and the Scale and planning-cost sections use them.
-
-Everything in this section can be regenerated. `results/run.sh` runs the
-probes on each engine and writes the JSON into `results/2026-12-12/`.
-`results/table.py` grades that JSON into the table below, and
-`results/redundant.py` counts the leaves left in each plan's filter.
-`results/pgplan.py` measures the planning time `constraint_exclusion = on`
-adds, quoted under the table. `table.py` needs the results of every engine
-in the table, plus `online`, `online-nocheck`, and `z3`.
+The table leaves out 10 of the 68 probes that grade the same on every
+engine as a row it keeps: the four-column width chains, the 8-atom ordinary
+filter, `(x = 1 OR x = 2) AND (x = 3 OR x = 4)`, and the 8, 32, and 128-atom
+copies of the base contradiction and of the OR of primary keys. These
+commands regenerate the run and the table; `probes.sql` has gained seven
+probes since this run, so the table needs a fresh `run.sh`.
 
 ```
 DELPHI=./delphi results/run.sh results/2026-12-12 duckdb sqlite datafusion clickhouse postgres \
@@ -103,7 +139,7 @@ python results/pgplan.py results/2026-12-12
 | `id = 7` | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | satisfiable | none |
 | **Base: an unsatisfiable pair of bounds on one column.** | | | | | | | | | | | | | | | |
 | `x > 5 AND x < 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| **Goal: which question the simplifier answers.** | | | | | | | | | | | | | | | |
+| **Verdict: what the simplifier should conclude.** | | | | | | | | | | | | | | | |
 | `x > 5 OR x <= 5` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | valid | none |
 | `x > 5 AND x > 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 1 |
 | `s LIKE '%123%' AND s LIKE '%12%'` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 1 |
@@ -184,13 +220,7 @@ What the table shows:
   of the atom count, since `predtest.c` compares clauses pairwise. Each
   figure is the median of 7 interleaved rounds of 200 plans each, in fresh
   sessions. Two copies of the default arm agreed within 1 µs at every size,
-  and the setting's rounds spread by at most 41 µs, at 128 atoms. The
-  reference's planning time on the same predicates, measured the same way
-  through the Go port, is in "Planning cost of the reference" below. It
-  includes redundancy work, which the setting does not do.
-- Every engine grades `(x = 1 OR x = 2) AND (x = 3 OR x = 4)` the same as
-  `x IN (1, 2) AND x IN (3, 4)`, so writing the IN list as ORs changes
-  nothing.
+  and the setting's rounds spread by at most 41 µs, at 128 atoms.
 - No engine catches a contradiction through a third column or a cycle
   (`x < y AND y < z AND z < x`), or a linear one (`x + y = 1 AND x - y = 0`).
   One Bellman-Ford pass settles every probe in the width section.
@@ -228,78 +258,365 @@ What the table shows:
 - Valid predicates: Calcite and Hyper drop `x > 5 OR x <= 5`, and Calcite
   and MongoDB drop `n IS NULL OR n IS NOT NULL`. Every other engine
   evaluates them on every row.
-- Wrong counts. ClickHouse returns 9,990 for `x NOT IN (1, NULL)` with
-  `transform_null_in` at 0 or 1; SQL gives 0. Elasticsearch SQL gets
-  `x NOT IN (1, NULL)` and `NOT (n = 1) OR n = 1` wrong; it applies a
-  two-valued NOT. delphi translates SQL to MongoDB filters with SQL's
+- The three ⛔ cells follow each engine's documented treatment of NULL,
+  which differs from SQL's. ClickHouse returns 9,990 for
+  `x NOT IN (1, NULL)` with `transform_null_in` at 0 or 1, where SQL gives
+  0. Elasticsearch SQL applies a two-valued NOT, so it differs from SQL on
+  `x NOT IN (1, NULL)` and `NOT (n = 1) OR n = 1`. delphi translates SQL to MongoDB filters with SQL's
   three-valued meaning, and refuses `x NOT IN (1, NULL)`, which no MongoDB
   filter can express. That cell is n/a.
-- ClickHouse also gives wrong counts with non-default settings that no probe
-  enables: with `optimize_using_constraints = 1` and
-  `convert_query_to_cnf = 1`, `p AND NOT p`, `x = 1 AND NOT x = 1`, and
+- ClickHouse gives wrong counts with two settings that are off by default
+  and that no probe enables: with `optimize_using_constraints = 1` and
+  `convert_query_to_cnf = 1`, on NOT NULL columns, `p AND NOT p`, `x = 1 AND NOT x = 1`, and
   `x = 1 AND x <> 1` each return every row of the table.
 - Elasticsearch's rejections are syntax: Elasticsearch SQL rejects column
   comparisons and `lower()`. delphi writes a bare boolean column `p` as
   `p = true`, the form Elasticsearch SQL accepts. Calcite's one rejection
   is `length()`, which Calcite does not have.
 
+### Composed results
+
+No engine returned a wrong count on `composed.sql`.
+
+```
+PROBES=composed.sql DELPHI=./delphi results/run.sh results/2026-12-13/composed duckdb sqlite \
+  datafusion clickhouse postgres mysql mariadb calcite hyper mongodb cockroach elasticsearch \
+  online online-nocheck z3
+python results/table.py results/2026-12-13/composed composed.sql
+```
+
+| Probe | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `x > 5 AND x < 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | unsatisfiable | none |
+| `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
+| `x > 1 AND x < 2` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | 🟡 run time | unsatisfiable | none |
+| `(x > 1 OR id = 7) AND (x < 2 OR id = 7)` | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
+| `(x IN (1, 2) AND x IN (3, 4)) AND y >= 0` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | unsatisfiable | none |
+| `NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4)))` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | unsatisfiable | none |
+| `NOT (NOT (x = 1) OR NOT (x <> 1))` | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
+| `(n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7)` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 3 |
+| `(n < y AND y < n) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 2 |
+| `(x < y OR id = 7) AND (y < x OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 2 |
+| `(n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
+| `NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1))` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | unsatisfiable | none |
+| `(x + y = 1 AND x - y = 0) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
+| `(x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 2 |
+| `(s LIKE '1%' AND s LIKE '2%') AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
+| `(s LIKE '1%' AND s LIKE '2%') OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | satisfiable | 2 |
+| `NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%'))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
+| `(s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | satisfiable | 2 |
+| `p AND (NOT p OR length(s) > 5)` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
+| `(p AND NOT p) AND y >= 0` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
+| `(p AND NOT p) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
+| `(p OR id = 7) AND (NOT p OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
+| `x > 5 AND x > 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 1 |
+| `NOT (NOT (x > 5) OR NOT (x > 3))` | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 1 |
+| `n > 5 OR n <= 5` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | none |
+| `(x > 5 OR x <= 5) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | valid | none |
+| `((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0` | ✅ optimal (statistics) | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
+| `((w > 1) AND x = w AND x < 2) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR i...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | 🚫 rejected | satisfiable | 3 |
+| `(w = 1) AND x = w AND x <> 1` | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | 🚫 rejected | unsatisfiable | none |
+| `(w < y) AND x = w AND y < x` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `(w % 2 = 0) AND x = w AND x % 2 = 1` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) ...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 4 |
+| `NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5)` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
+| `NOT (NOT (NOT (NOT (p))) OR NOT (NOT p))` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
+| `((w > 5) AND x = w AND x > 3) OR id = 7` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 🚫 rejected | satisfiable | 1 |
+| `((x + 0) > 5 OR x <= 5) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 2 |
+| `NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3))` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `(((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 4 |
+| `((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
+| `(((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | 🚫 rejected | unsatisfiable | none |
+| `(((w + 0) < y) AND x = w AND y < x) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `(((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 3 |
+| `NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `(((w + 0) > 5) AND n = w OR id = 7) AND (n > 3 OR id = 7)` | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 2 |
+| `NOT (NOT (NOT ((x + 0) <= 5)) AND NOT (x <= 5))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | valid | none |
+| `((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | 🚫 rejected | satisfiable | 3 |
+| `NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4))...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | 🚫 rejected | ❌ plain, ✅ indexed | 🚫 rejected | satisfiable | 3 |
+| `((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | 🚫 rejected | satisfiable | 3 |
+| `NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x ...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
+| `((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 3 |
+| `(NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
+| `((NOT ((w + 0) <= 5)) AND x = w AND x > 3) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 1 |
+| **Optimal, of the probes judged** | 10 of 53 | 4 of 53 | 10 of 44 | 4 of 53 | 8 of 53 | 15 of 53 | 15 of 53 | 15 of 53 | 11 of 44 | 6 of 44 | 13 of 44 | 21 of 53 | 14 of 45 | | |
+
+Probes planned optimally, by value of each axis:
+
+| Axis value | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| seed=bounds | 3 of 5 | 1 of 5 | 1 of 4 | 1 of 5 | 2 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 1 of 4 | 1 of 4 | 3 of 4 | 2 of 5 | 2 of 4 |
+| seed=int-bounds | 0 of 5 | 1 of 5 | 0 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 0 of 4 | 0 of 4 | 1 of 4 | 2 of 5 | 1 of 4 |
+| seed=in | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 2 of 5 | 4 of 5 | 4 of 5 | 4 of 5 | 2 of 4 | 0 of 4 | 3 of 4 | 4 of 5 | 0 of 4 |
+| seed=bounds-ne | 3 of 5 | 0 of 5 | 1 of 4 | 1 of 5 | 0 of 5 | 2 of 5 | 2 of 5 | 2 of 5 | 1 of 4 | 1 of 4 | 1 of 4 | 4 of 5 | 1 of 4 |
+| seed=diff | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 |
+| seed=euf | 1 of 5 | 0 of 5 | 1 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 4 | 1 of 4 | 0 of 4 | 0 of 5 | 1 of 4 |
+| seed=lin-int | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 |
+| seed=like | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 5 | 2 of 4 |
+| seed=prop | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 1 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 2 of 4 | 0 of 4 | 4 of 4 | 4 of 5 | 4 of 4 |
+| seed=implied | 2 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 4 | 2 of 4 | 0 of 4 | 2 of 4 | 2 of 5 |
+| seed=valid | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 |
+| form=top | 5 of 11 | 1 of 11 | 3 of 8 | 4 of 11 | 1 of 11 | 3 of 11 | 3 of 11 | 3 of 11 | 3 of 8 | 3 of 8 | 2 of 8 | 5 of 11 | 3 of 8 |
+| form=distribute | 0 of 10 | 3 of 10 | 0 of 9 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 9 | 0 of 9 | 4 of 9 | 4 of 10 | 4 of 9 |
+| form=conjunct | 2 of 11 | 0 of 11 | 2 of 9 | 0 of 11 | 0 of 11 | 2 of 11 | 2 of 11 | 2 of 11 | 3 of 9 | 0 of 9 | 2 of 9 | 4 of 11 | 1 of 9 |
+| form=demorgan | 3 of 11 | 0 of 11 | 5 of 10 | 0 of 11 | 1 of 11 | 4 of 11 | 4 of 11 | 4 of 11 | 5 of 10 | 3 of 10 | 3 of 10 | 5 of 11 | 4 of 10 |
+| form=or-arm | 0 of 10 | 0 of 10 | 0 of 8 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 8 | 0 of 8 | 2 of 8 | 3 of 10 | 2 of 9 |
+| nulls=no | 8 of 44 | 2 of 44 | 9 of 40 | 3 of 44 | 7 of 44 | 14 of 44 | 14 of 44 | 14 of 44 | 10 of 40 | 5 of 40 | 12 of 40 | 20 of 44 | 13 of 41 |
+| nulls=yes | 2 of 9 | 2 of 9 | 1 of 4 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 9 | 1 of 4 |
+| premise=none | 9 of 44 | 4 of 44 | 10 of 44 | 4 of 44 | 8 of 44 | 15 of 44 | 15 of 44 | 15 of 44 | 11 of 44 | 6 of 44 | 13 of 44 | 21 of 44 | 14 of 45 |
+| premise=check | 1 of 9 | 0 of 9 | none judged | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | none judged | none judged | none judged | 0 of 9 | none judged |
+| depth=0 | 5 of 26 | 3 of 26 | 9 of 23 | 3 of 26 | 5 of 26 | 10 of 26 | 10 of 26 | 10 of 26 | 9 of 23 | 6 of 23 | 10 of 23 | 15 of 26 | 13 of 23 |
+| depth=1 | 3 of 10 | 0 of 10 | 1 of 7 | 1 of 10 | 1 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 2 of 7 | 0 of 7 | 2 of 7 | 3 of 10 | 1 of 8 |
+| depth=2 | 2 of 9 | 1 of 9 | 0 of 7 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 7 | 0 of 7 | 0 of 7 | 1 of 9 | 0 of 7 |
+| depth=3 | 0 of 8 | 0 of 8 | 0 of 7 | 0 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 0 of 7 | 0 of 7 | 1 of 7 | 2 of 8 | 0 of 7 |
+
+What the composed probes show:
+
+- Every engine plans a smaller share of the composed probes optimally than
+  of the single-axis ones. Calcite drops from 30 of 52 to 11 of 44, DuckDB
+  from 29 of 57 to 10 of 53, Hyper from 23 of 52 to 6 of 44, and ClickHouse
+  from 23 of 57 to 4 of 53. CockroachDB holds up best, from 31 of 57 to 21
+  of 53.
+- Rules stop chaining after one rewrite. With two rewrites in front of the
+  seed no engine plans more than 2 of 9 optimally, and the few passes at
+  depth 3 are probes in an `OR id = 7` arm, where an index lookup on `id` is
+  the best plan anyway.
+- DuckDB, SQLite, ClickHouse, Calcite, and Hyper plan none of the probes
+  inside an `OR id = 7` arm or written to need distribution, although they
+  catch the same contradictions at the top level.
+- Writing a seed as NOT of the negated seed costs little in engines that push
+  NOT down first: DataFusion and Calcite each get 5 of 10. ClickHouse and
+  SQLite get none of 11.
+- Of the 9 probes that need the CHECK constraint, only DuckDB plans one
+  optimally.
+- No engine catches a contradiction between differences (`x < y AND y < x`)
+  or one in integer arithmetic in any composed probe, and only CockroachDB
+  and Elasticsearch catch the LIKE contradiction, in 2 probes each.
+- The composed set found a miss in the reference: `online` treated
+  `(x + 0) % 2` and `x % 2` as different terms, so it called
+  `(x + 0) % 2 = 0 AND x % 2 = 1` satisfiable. `python/translate.py`
+  names a function's argument by the one variable or constant it equals,
+  and `CompositionTest` in `python/test_reference.py` checks that `online`
+  reaches Z3's verdict on every composed probe.
+
 ## Scale
 
-Two sets of predicates grow one shape until something gives. The scale
-families in `probes.sql`'s generator run each shape at 16, 64, 256, and
-1,024 atoms (the two that distribute an OR run at 2 to 24 ORs), five times
-each, with a 20-second limit per query. The large shapes run four chains at
-1,024, 2,048, and 4,096 terms, three times each: `x <> k` (ne-chain),
-`x > k` (gt-chain), `x = k` ORed (or-eq), and `x = k` ORed beside
-`OR id = 7` (or-pk). Each engine ran under a 3,000 MB memory cap, which
-a watchdog checks once a second. DuckDB grew by about 500 MB every 100 ms on
-ne-chain at 4,096 terms, so it reached 5,013 MB between two checks. Times are
-the median of the repeats for explain and execution together; memory is the
-peak of the engine's processes, sampled every 100 ms. Times come from one
-laptop and are preliminary; the memory figures and the failures are not.
+Two sets of predicates grow one shape until something gives, each written
+as a balanced tree, so 65,536 terms nest 16 deep. The scale families in
+`probes.sql`'s generator run each shape at 16, 64, 256, and 1,024 atoms (the
+two that distribute an OR run at 2 to 24 ORs), five times each, with a
+20-second limit per query. The large shapes run five chains at 1,024, 4,096,
+16,384, and 65,536 terms, three times each, with a 30-second limit:
+`x <> k` (ne-chain), `x > k` (gt-chain), `x = k` ORed (or-eq), `id = k` ORed
+(or-pk), and `(x = k AND y = k)` ORed (or-and). A shape stops growing on an
+engine at the first size that fails. Each run had a 3,000 MB memory cap,
+checked once a second, so an engine growing fast can pass it before the
+kill. Times are the median of the repeats for explain and execution
+together; memory is the peak of the engine's processes, sampled every 100 ms.
+Times come from one laptop with other work running and are preliminary; the
+memory figures and the failures are not.
 
-Large shapes at 4,096 terms, with 1,024 terms in parentheses:
+`results/scale.sh` runs both sets, `results/scale.py summarize` reduces the
+runs to `results/2026-12-12/scale.json`, and `results/scale.py table` prints
+this table from it. Large shapes on a plain table:
 
-| Engine | ne-chain | gt-chain | or-eq | or-pk |
-|---|---|---|---|---|
-| DuckDB 2.0.1 | ❌ killed at 5,013 MB (802 ms, 519 MB; 2,048 terms took 1,870 MB) | 191 ms, 80 MB | 402 ms, 86 MB | 480 ms, 97 MB |
-| SQLite 3.55.0 | 🚫 rejected: expression tree deeper than 1,000 | 🚫 rejected | 🚫 rejected | 🚫 rejected |
-| DataFusion 56.0.0 | 5,414 ms, 85 MB (385 ms) | 4,610 ms, 80 MB (323 ms) | 5,390 ms, 83 MB (383 ms) | 5,454 ms, 88 MB (387 ms) |
-| Hyper 0.0.27579 | 50 ms, 175 MB | 36 ms, 168 MB | 43 ms, 171 MB | 44 ms, 170 MB |
-| Calcite 1.42.0 | 🚫 error at every size | 🚫 error at every size | 🚫 error at every size | 🚫 error at every size |
-| PostgreSQL 19.0 | 78 ms, 108 MB | 78 ms, 98 MB | 76 ms, 107 MB | 41 ms, 80 MB |
-| MySQL 26.10.0 | 164 ms, 591 MB | 191 ms, 587 MB | not measured (155 ms, 579 MB at 2,048) | not measured (98 ms, 580 MB at 2,048) |
-| MariaDB 13.1.2 | 165 ms, 163 MB | 163 ms, 163 MB | 175 ms, 171 MB | 762 ms, 173 MB (65 ms) |
-| ClickHouse 26.11.16.15 | 5,717 ms, 484 MB (1,827 ms, 222 MB) | 5,596 ms, 480 MB | 5,474 ms, 452 MB | 5,617 ms, 511 MB |
-| CockroachDB 26.4.2 | 424 ms, 935 MB | 421 ms, 926 MB | 3,724 ms, 951 MB (570 ms) | 451 ms, 927 MB |
-| MongoDB 9.0.9 | 595 ms, 262 MB | 293 ms, 247 MB | 126 ms, 225 MB | 127 ms, 223 MB |
-| Elasticsearch 9.6.0 | ❌ server stopped answering (1,582 ms at 1,024; "all shards failed" at 2,048) | ❌ server stopped answering (8,407 ms at 2,048) | ❌ server stopped answering (13,889 ms at 2,048) | ❌ server stopped answering (16,455 ms at 2,048) |
+| Engine | Shape | 1,024 terms | 4,096 terms | 16,384 terms | 65,536 terms |
+|---|---|---|---|---|---|
+| DuckDB 2.0.1 | ne-chain | 839 ms, 513 MB | ❌ killed past 6,029 MB |  |  |
+|  | gt-chain | 111 ms, 59 MB | 211 ms, 89 MB | 647 ms, 200 MB | 2,326 ms, 630 MB |
+|  | or-eq | 123 ms, 46 MB | 427 ms, 93 MB | 3,916 ms, 201 MB | ❌ timeout |
+|  | or-pk | 164 ms, 63 MB | 535 ms, 93 MB | 5,019 ms, 208 MB | ❌ timeout |
+|  | or-and | 3,366 ms, 185 MB | ❌ timeout |  |  |
+| SQLite 3.55.0 | ne-chain | 105 ms, 26 MB | 116 ms, 31 MB | 838 ms, 45 MB | 25,471 ms, 85 MB |
+|  | gt-chain | 49 ms, 27 MB | 90 ms, 32 MB | 681 ms, 42 MB | 10,664 ms, 84 MB |
+|  | or-eq | 69 ms, 27 MB | 136 ms, 31 MB | 718 ms, 43 MB | 10,317 ms, 89 MB |
+|  | or-pk | 17 ms, 24 MB | 109 ms, 29 MB | 1,573 ms, 45 MB | 16,965 ms, 87 MB |
+|  | or-and | 178 ms, 30 MB | 756 ms, 37 MB | 4,844 ms, 61 MB | ❌ timeout |
+| DataFusion 56.0.0 | ne-chain | 76 ms, 59 MB | 223 ms, 81 MB | 856 ms, 173 MB | ❌ crashed: stack overflow |
+|  | gt-chain | 51 ms, 26 MB | 130 ms, 73 MB | 471 ms, 109 MB | 2,337 ms, 300 MB |
+|  | or-eq | 85 ms, 44 MB | 560 ms, 76 MB | 7,142 ms, 139 MB | ❌ timeout |
+|  | or-pk | 123 ms, 62 MB | 719 ms, 82 MB | 8,775 ms, 144 MB | ❌ timeout |
+|  | or-and | 716 ms, 73 MB | ❌ crashed: stack overflow |  |  |
+| Hyper 0.0.27579 | ne-chain | 15 ms, 157 MB | 64 ms, 185 MB | 274 ms, 263 MB | 1,239 ms, 446 MB |
+|  | gt-chain | 10 ms, 160 MB | 38 ms, 157 MB | 157 ms, 230 MB | 752 ms, 372 MB |
+|  | or-eq | 14 ms, 158 MB | 74 ms, 192 MB | 463 ms, 272 MB | 1,035 ms, 438 MB |
+|  | or-pk | 13 ms, 162 MB | 47 ms, 189 MB | 203 ms, 244 MB | 903 ms, 463 MB |
+|  | or-and | 47 ms, 178 MB | 222 ms, 218 MB | 1,262 ms, 377 MB | 5,491 ms, 897 MB |
+| Calcite 1.42.0 | ne-chain | 165 ms, 331 MB | 🚫 generated code does not compile |  |  |
+|  | gt-chain | 71 ms, 231 MB | 198 ms, 311 MB | 580 ms, 444 MB | 1,348 ms, 808 MB |
+|  | or-eq | 188 ms, 329 MB | 🚫 generated code does not compile |  |  |
+|  | or-pk | 175 ms, 362 MB | 🚫 generated code does not compile |  |  |
+|  | or-and | 988 ms, 577 MB | 🚫 generated code does not compile |  |  |
+| PostgreSQL 19.0 | ne-chain | 188 ms, 104 MB | 196 ms, 110 MB | 324 ms, 150 MB | 397 ms, 242 MB |
+|  | gt-chain | 170 ms, 100 MB | 233 ms, 108 MB | 422 ms, 135 MB | 1,052 ms, 337 MB |
+|  | or-eq | 182 ms, 99 MB | 218 ms, 103 MB | 291 ms, 132 MB | 360 ms, 164 MB |
+|  | or-pk | 32 ms, 73 MB | 43 ms, 75 MB | 85 ms, 115 MB | 275 ms, 225 MB |
+|  | or-and | 190 ms, 102 MB | 671 ms, 126 MB | 2,522 ms, 186 MB | 17,657 ms, 533 MB |
+| MySQL 26.10.0 | ne-chain | 133 ms, 580 MB | 159 ms, 583 MB | not measured |  |
+|  | gt-chain | 132 ms, 573 MB | 186 ms, 581 MB | not measured |  |
+|  | or-eq | 136 ms, 580 MB | not measured |  |  |
+|  | or-pk | 51 ms, 545 MB | not measured |  |  |
+|  | or-and | 389 ms, 585 MB | not measured |  |  |
+| MariaDB 13.1.2 | ne-chain | 237 ms, 159 MB | 211 ms, 163 MB | 467 ms, 197 MB | 1,062 ms, 335 MB |
+|  | gt-chain | 178 ms, 154 MB | 323 ms, 165 MB | 298 ms, 192 MB | 846 ms, 285 MB |
+|  | or-eq | 176 ms, 152 MB | 869 ms, 180 MB | 859 ms, 179 MB | 952 ms, 373 MB |
+|  | or-pk | 92 ms, 151 MB | 1,203 ms, 176 MB | 6,824 ms, 223 MB | ❌ timeout |
+|  | or-and | 415 ms, 164 MB | 2,218 ms, 119 MB | 10,414 ms, 281 MB | ❌ timeout |
+| ClickHouse 26.11.16.15 | ne-chain | 4,875 ms, 459 MB | ❌ killed past 3,215 MB |  |  |
+|  | gt-chain | 2,699 ms, 248 MB | 9,190 ms, 553 MB | 🚫 AST past 50,000 nodes |  |
+|  | or-eq | 2,874 ms, 249 MB | 10,838 ms, 572 MB | 🚫 AST past 50,000 nodes |  |
+|  | or-pk | 3,203 ms, 281 MB | 12,547 ms, 525 MB | 🚫 AST past 50,000 nodes |  |
+|  | or-and | 5,638 ms, 342 MB | 24,149 ms, 809 MB | 🚫 query past the size limit |  |
+| CockroachDB 26.4.2 | ne-chain | 347 ms, 848 MB | 450 ms, 926 MB | 806 ms, 1,011 MB | 2,486 ms, 1,342 MB |
+|  | gt-chain | 341 ms, 869 MB | 425 ms, 849 MB | 765 ms, 992 MB | 2,238 ms, 1,354 MB |
+|  | or-eq | 467 ms, 856 MB | 852 ms, 862 MB | 925 ms, 1,003 MB | 🚫 past the 256 MB SQL memory budget |
+|  | or-pk | 386 ms, 886 MB | 519 ms, 940 MB | 1,251 ms, 973 MB | 4,572 ms, 1,199 MB |
+|  | or-and | 1,426 ms, 912 MB | 2,097 ms, 955 MB | 🚫 past the 256 MB SQL memory budget |  |
+| MongoDB 9.0.9 | ne-chain | 540 ms, 209 MB | 728 ms, 267 MB | 1,818 ms, 532 MB | 9,188 ms, 1,258 MB |
+|  | gt-chain | 302 ms, 199 MB | 430 ms, 233 MB | 1,438 ms, 348 MB | 6,440 ms, 885 MB |
+|  | or-eq | 62 ms, 185 MB | 179 ms, 210 MB | 750 ms, 321 MB | 5,091 ms, 613 MB |
+|  | or-pk | 41 ms, 200 MB | 162 ms, 217 MB | 715 ms, 320 MB | 4,504 ms, 680 MB |
+|  | or-and | 512 ms, 229 MB | 2,099 ms, 294 MB | 9,181 ms, 655 MB | ❌ timeout |
+| Elasticsearch 9.6.0 | ne-chain | 181 ms, 1,121 MB | ❌ all shards failed |  |  |
+|  | gt-chain | 79 ms, 1,106 MB | 267 ms, 1,121 MB | 1,403 ms, 1,201 MB | 🚫 query past the size limit |
+|  | or-eq | 114 ms, 1,088 MB | 436 ms, 1,129 MB | 2,664 ms, 1,193 MB | 25,034 ms, 1,437 MB |
+|  | or-pk | 99 ms, 1,092 MB | 396 ms, 1,117 MB | 2,296 ms, 1,199 MB | 🚫 query past the size limit |
+|  | or-and | 289 ms, 1,131 MB | ❌ all shards failed |  |  |
 
 What the large shapes show:
 
-- DuckDB 2.0.1 is the only engine whose memory grows without bound with
-  predicate size: a chain of `x <> k` takes 519 MB at 1,024 terms, 1,870 MB
-  at 2,048, and passed 5,000 MB at 4,096 before the cap killed it. DuckDB
-  1.5.2 ran the same 4,096-term chain in 512 ms and 56 MB. The scale family
-  `valid` (`x > k OR x <= k` pairs) shows the same growth on 2.0.1, from
-  51 MB at 16 pairs to 1,358 MB at 1,024; 1.5.2 stayed near 70 MB.
-- Time grows faster than the term count on DataFusion (about 14x for 4x the
-  terms), Elasticsearch (about 9x for 2x), CockroachDB on or-eq (6.5x), and
-  ClickHouse (3x). PostgreSQL, MySQL, MariaDB, Hyper, and MongoDB grow by
-  less than 2x from 1,024 to 4,096 terms.
-- Elasticsearch fails past 2,048 terms: the first query at 4,096 left the
-  server refusing connections. The cause was not separated from
-  Elasticsearch's limits on boolean clauses.
-- SQLite rejects every large shape at parse time: it limits expression
-  depth to 1,000, and delphi's predicates are left-deep chains.
-- Calcite fails at every size from 1,024 terms. The error text names only
-  the query, so the cause is not yet known.
-- MySQL's two missing cells are a delphi failure, not MySQL's: at 4,096
-  ORed terms, the JSON plan that delphi reads row counts from comes back
-  cut short, and `json_extract` rejects it.
-- No engine besides DuckDB 2.0.1 came near the memory cap. CockroachDB and
-  MySQL hold 900 MB and 590 MB at every size, which is the server's own
-  footprint, not the predicate's.
+- Time grows faster than the term count on most engines. From 16,384 to
+  65,536 terms SQLite takes 30x as long on ne-chain (838 ms to 25,471 ms),
+  and MongoDB 4.5x to 7x on every chain. DataFusion takes 13x on or-eq from
+  4,096 to 16,384, and MariaDB 13x on or-pk from 1,024 to 4,096. PostgreSQL
+  and Hyper stay near linear on the four single-column chains (PostgreSQL
+  runs or-eq at 65,536 terms in 360 ms), and grow 7x and 4.3x on or-and
+  from 16,384 to 65,536.
+- DuckDB 2.0.1's memory grows without bound on `x <> k`: 513 MB at 1,024
+  terms, and past 6,000 MB at 4,096 before the cap killed it. On an earlier
+  run with the terms in a left-deep chain, DuckDB 1.5.2 ran 4,096 terms in
+  512 ms and 56 MB, and 2.0.1 grew the same way it does here. The scale family `valid`
+  (`x > k OR x <= k` pairs) shows the same growth on 2.0.1, from 48 MB at 16
+  pairs to 1,356 MB at 1,024.
+- ClickHouse passed the cap on `x <> k` at 4,096 terms, and refuses every
+  other shape at 16,384: past the default limits of 50,000 syntax-tree
+  nodes (`max_ast_elements`) and 256 KiB of query text (`max_query_size`).
+- DataFusion crashes with a stack overflow on or-and at 4,096 terms and on
+  ne-chain at 65,536, although the balanced tree nests only 13 and 16 deep.
+- Calcite fails on four shapes at 4,096 terms: the Java it generates for the
+  filter does not compile. The error does not give the compiler's reason.
+- Elasticsearch answers "all shards failed" on ne-chain and or-and at 4,096
+  terms, and refuses queries past 1,000,000 characters
+  (`xpack.sql.max_query_length`) at 65,536.
+- CockroachDB passes the 256 MB SQL memory budget delphi starts it with
+  (`--max-sql-memory`) on or-eq at 65,536 terms and on or-and at 16,384.
+- SQLite runs every shape up to 16,384 terms, and all but or-and at
+  65,536. A balanced tree never reaches SQLite's limit on expression depth
+  (1,000), but an index can. For a multi-index
+  OR plan, SQLite copies every other WHERE term into a left-deep AND
+  (`sqlite3ExprAnd` in `src/wherecode.c`), so the `valid` family at 1,024
+  pairs is rejected on the indexed table and runs on the plain one. With an
+  index on `x`, SQLite plans or-and as one index search per arm at 8,192
+  arms and as a scan of the table at 16,384.
+- MySQL's missing cells are a delphi failure, not MySQL's: past 4,096
+  terms the optimizer trace delphi reads passes MySQL's default 1 MB and
+  comes back cut short. Raising `optimizer_trace_max_mem_size` changed
+  MySQL's plan on 4 indexed probes, so delphi leaves it at the default.
+
+### Left-deep predicates
+
+The same large shapes written as a left-deep chain, as a person or a tool
+would write them: `x <> 0 AND x <> 1 AND ...`, which nests as deep as it
+has terms. `SHAPE=deep results/scale.sh` runs them, and the summary is
+`results/2026-12-12/scale-deep.json`. Large shapes on a plain table:
+
+| Engine | Shape | 1,024 terms | 4,096 terms | 16,384 terms | 65,536 terms |
+|---|---|---|---|---|---|
+| DuckDB 2.0.1 | ne-chain | 823 ms, 512 MB | ❌ killed past 6,590 MB |  |  |
+|  | gt-chain | 104 ms, 62 MB | 196 ms, 86 MB | 568 ms, 182 MB | 2,151 ms, 554 MB |
+|  | or-eq | 125 ms, 61 MB | 422 ms, 84 MB | 3,834 ms, 184 MB | ❌ timeout |
+|  | or-pk | 161 ms, 63 MB | 510 ms, 94 MB | 4,940 ms, 192 MB | ❌ timeout |
+|  | or-and | 3,892 ms, 181 MB | ❌ timeout |  |  |
+| SQLite 3.55.0 | ne-chain | 🚫 past the depth limit of 1,000 |  |  |  |
+|  | gt-chain | 🚫 past the depth limit of 1,000 |  |  |  |
+|  | or-eq | 🚫 past the depth limit of 1,000 |  |  |  |
+|  | or-pk | 🚫 past the depth limit of 1,000 |  |  |  |
+|  | or-and | 🚫 past the depth limit of 1,000 |  |  |  |
+| DataFusion 56.0.0 | ne-chain | 385 ms, 62 MB | 5,514 ms, 88 MB | ❌ crashed: stack overflow |  |
+|  | gt-chain | 326 ms, 62 MB | 4,637 ms, 80 MB | ❌ crashed: stack overflow |  |
+|  | or-eq | 378 ms, 62 MB | 5,402 ms, 83 MB | ❌ crashed: stack overflow |  |
+|  | or-pk | 390 ms, 60 MB | 5,510 ms, 84 MB | ❌ crashed: stack overflow |  |
+|  | or-and | 1,187 ms, 68 MB | ❌ crashed: stack overflow |  |  |
+| Hyper 0.0.27579 | ne-chain | 14 ms, 167 MB | 51 ms, 187 MB | 211 ms, 246 MB | 🚫 past the stack depth limit |
+|  | gt-chain | 9 ms, 168 MB | 35 ms, 157 MB | 145 ms, 234 MB | 🚫 past the stack depth limit |
+|  | or-eq | 12 ms, 168 MB | 45 ms, 185 MB | 185 ms, 246 MB | 🚫 past the stack depth limit |
+|  | or-pk | 12 ms, 168 MB | 45 ms, 184 MB | 185 ms, 240 MB | 🚫 past the stack depth limit |
+|  | or-and | 34 ms, 168 MB | 133 ms, 207 MB | 603 ms, 357 MB | 🚫 past the stack depth limit |
+| Calcite 1.42.0 | ne-chain | 🚫 fails converting to a plan, no reason given |  |  |  |
+|  | gt-chain | 🚫 fails converting to a plan, no reason given |  |  |  |
+|  | or-eq | 🚫 fails converting to a plan, no reason given |  |  |  |
+|  | or-pk | 🚫 fails converting to a plan, no reason given |  |  |  |
+|  | or-and | 🚫 fails converting to a plan, no reason given |  |  |  |
+| PostgreSQL 19.0 | ne-chain | 62 ms, 93 MB | 76 ms, 94 MB | 157 ms, 132 MB | 1,121 ms, 272 MB |
+|  | gt-chain | 62 ms, 94 MB | 76 ms, 102 MB | 162 ms, 125 MB | 1,147 ms, 251 MB |
+|  | or-eq | 63 ms, 80 MB | 75 ms, 100 MB | 153 ms, 123 MB | 1,089 ms, 181 MB |
+|  | or-pk | 29 ms, 98 MB | 39 ms, 94 MB | 107 ms, 116 MB | 1,003 ms, 207 MB |
+|  | or-and | 192 ms, 101 MB | 686 ms, 126 MB | 2,445 ms, 184 MB | 18,466 ms, 539 MB |
+| MySQL 26.10.0 | ne-chain | 133 ms, 583 MB | 168 ms, 589 MB | not measured |  |
+|  | gt-chain | 136 ms, 581 MB | 190 ms, 587 MB | not measured |  |
+|  | or-eq | 138 ms, 583 MB | not measured |  |  |
+|  | or-pk | 53 ms, 545 MB | not measured |  |  |
+|  | or-and | 373 ms, 585 MB | not measured |  |  |
+| MariaDB 13.1.2 | ne-chain | 128 ms, 158 MB | 166 ms, 162 MB | 205 ms, 187 MB | 630 ms, 275 MB |
+|  | gt-chain | 132 ms, 157 MB | 161 ms, 162 MB | 203 ms, 186 MB | 626 ms, 270 MB |
+|  | or-eq | 134 ms, 152 MB | 172 ms, 168 MB | 221 ms, 198 MB | 740 ms, 346 MB |
+|  | or-pk | 66 ms, 151 MB | 762 ms, 171 MB | 2,895 ms, 203 MB | ❌ timeout |
+|  | or-and | 334 ms, 163 MB | 1,178 ms, 186 MB | 5,618 ms, 261 MB | ❌ timeout |
+| ClickHouse 26.11.16.15 | ne-chain | 1,860 ms, 213 MB | 5,693 ms, 437 MB | 🚫 AST past 50,000 nodes |  |
+|  | gt-chain | 1,846 ms, 228 MB | 5,707 ms, 502 MB | 🚫 AST past 50,000 nodes |  |
+|  | or-eq | 1,842 ms, 238 MB | 5,585 ms, 422 MB | 🚫 AST past 50,000 nodes |  |
+|  | or-pk | 1,906 ms, 237 MB | 5,904 ms, 495 MB | 🚫 AST past 50,000 nodes |  |
+|  | or-and | 4,422 ms, 315 MB | 18,424 ms, 861 MB | 🚫 query past the size limit |  |
+| CockroachDB 26.4.2 | ne-chain | 367 ms, 813 MB | 431 ms, 930 MB | 771 ms, 1,026 MB | 2,301 ms, 1,358 MB |
+|  | gt-chain | 371 ms, 855 MB | 424 ms, 925 MB | 798 ms, 965 MB | 2,176 ms, 1,286 MB |
+|  | or-eq | 577 ms, 805 MB | 3,935 ms, 938 MB | ❌ timeout |  |
+|  | or-pk | 365 ms, 760 MB | 460 ms, 947 MB | 940 ms, 1,007 MB | 2,985 ms, 1,322 MB |
+|  | or-and | 851 ms, 883 MB | 7,394 ms, 999 MB | 🚫 past the 256 MB SQL memory budget |  |
+| MongoDB 9.0.9 | ne-chain | 460 ms, 209 MB | 599 ms, 255 MB | 1,568 ms, 515 MB | 10,105 ms, 1,263 MB |
+|  | gt-chain | 181 ms, 195 MB | 288 ms, 218 MB | 954 ms, 336 MB | 7,681 ms, 815 MB |
+|  | or-eq | 25 ms, 184 MB | 125 ms, 196 MB | 676 ms, 290 MB | 7,047 ms, 593 MB |
+|  | or-pk | 26 ms, 184 MB | 124 ms, 206 MB | 691 ms, 290 MB | 7,064 ms, 626 MB |
+|  | or-and | 498 ms, 237 MB | 1,924 ms, 298 MB | 8,158 ms, 586 MB | ❌ timeout |
+| Elasticsearch 9.6.0 | ne-chain | 1,617 ms, 1,123 MB | 🚫 parse tree too deep |  |  |
+|  | gt-chain | 1,190 ms, 1,098 MB | 🚫 parse tree too deep |  |  |
+|  | or-eq | 1,826 ms, 1,097 MB | 🚫 parse tree too deep |  |  |
+|  | or-pk | 1,743 ms, 1,109 MB | 🚫 parse tree too deep |  |  |
+|  | or-and | 2,089 ms, 1,179 MB | 🚫 parse tree too deep |  |  |
+
+What changes when the predicate is left-deep:
+
+- Four engines stop at a depth limit. SQLite rejects every shape at 1,024
+  terms ("Expression tree is too large (maximum depth 1000)"). Calcite fails
+  every shape at 1,024 while converting the query to a plan, with no reason
+  given; the balanced tree ran there. Elasticsearch refuses every shape at
+  4,096 ("SQL statement is too large, causing stack overflow when generating
+  the parsing tree"), where the balanced tree reached 65,536 on or-eq. Hyper
+  refuses every shape at 65,536 ("statement too complex, stack depth limit
+  exceeded"), where the balanced tree ran them all.
+- DataFusion is slower and crashes sooner. At 4,096 terms the four chains
+  take 4.6 to 5.5 seconds, against 130 to 720 ms balanced, and each crashes
+  with a stack overflow at 16,384, where the balanced tree crashed only on
+  ne-chain at 65,536.
+- ClickHouse uses less memory left-deep: ne-chain runs at 4,096 terms in
+  437 MB, where the balanced tree passed the 3,000 MB cap. Both forms stop
+  at 16,384 at the same syntax-tree and query-size limits.
+- CockroachDB runs or-eq at 4,096 terms in 3,935 ms against 852 ms
+  balanced, and times out at 16,384.
+- DuckDB, PostgreSQL, MariaDB, MongoDB, and MySQL behave as they do on the
+  balanced tree. DuckDB is still killed past 6,000 MB on ne-chain at 4,096
+  terms, so DuckDB's growth does not depend on the depth.
 
 ## Scripts
 
@@ -344,8 +661,8 @@ predicate fails.
 | Hyper         | `tableauhyperapi` through `python/driver.py`, on a file                               | `EXPLAIN (FORMAT JSON)`, with each scan's restrictions                                     | no                                                                 | `processed-rows` of each scan, from `EXPLAIN (ANALYZE)`                                       |
 | MongoDB       | throwaway `mongod`, through `python/driver.py`                                        | the find filter sent, the server's normalized `parsedQuery`, and the winning plan's stages | no                                                                 | documents examined                                                                            |
 | Elasticsearch | throwaway single-node cluster with a 512 MB heap, through `python/driver.py`          | the query DSL that `_sql/translate` produces and the Lucene query it rewrites to           | no                                                                 | calls that advanced the top-level Lucene query, which is one more than the matches it visited |
-| online        | `python/reference.py`, no data                                                        | `satisfiable` or `unsatisfiable`, then each leaf that can become TRUE or FALSE             | the procedures that decided it                                     | theory checks                                                                                 |
-| online-go     | `reference/`, the Go port of `online`, deciding the tree `python/reference.py` parses | the same as online                                                                         | the same as online                                                 | theory checks                                                                                 |
+| online        | `reference/`, deciding the tree `python/translate.py` parses, no data                 | `satisfiable` or `unsatisfiable`, then each leaf that can become TRUE or FALSE             | the procedures that decided it                                     | theory checks                                                                                 |
+| online-nocheck | `online` on the setup with every CHECK constraint removed                            | the same as online                                                                         | the same as online                                                 | theory checks                                                                                 |
 | z3            | `python/oracle.py` asking Z3, no data                                                 | the same questions, decided by Z3                                                          | no                                                                 | not counted                                                                                   |
 
 READ counts work rather than time, so it does not depend on the machine or on
@@ -368,27 +685,8 @@ fail with the server's error. Setup for MongoDB and Elasticsearch is Python,
 run by the driver with `db` or `es(method, path, body)` bound, because
 neither loads rows from SQL.
 
-`online` and `z3` are references rather than databases. `online` runs the
-best known procedure for each class of predicate, each a short function in
-Python: a DPLL(T) search over OR branches that learns a nogood from each
-conflict and backjumps past it (Prosser 1993; Marques-Silva and Sakallah
-1999), with QuickXplain (Junker 2004) finding the conflict's cause;
-Bellman-Ford for difference constraints, where `<>` against a constant is
-an excluded point and `<>` between two columns is split only when the
-solution breaks it; the Omega
-test's GCD test, equality elimination, and Fourier-Motzkin real shadow for
-wider linear constraints; complementary atoms for booleans and opaque terms;
-string equality, the range of `lower()`, and a fragment of LIKE containment;
-and the critical-constraint redundancy check of Dillig, Dillig, and Aiken,
-which skips the check for a leaf that a sibling bounds at least as tightly.
-Both read the setup's CREATE TABLE, so NOT NULL and CHECK act as premises
-and a nullable column gets SQL's three-valued logic. The `online` procedures
-are cheap enough to run while planning. `z3` answers the same questions with
-an SMT solver, which is complete for more theories but too slow for a
-planner, so it marks what is decidable at all. Neither holds data, so their
-`result` assertions report UNKNOWN, and `reads` assertions, which budget
-rows, do not apply to theory checks.
-`probes/probe-axes.md` cites each procedure.
+`online` and `z3` hold no data, so their `result` assertions report
+UNKNOWN, and `reads` assertions do not apply to theory checks.
 
 The plan is what the planner decided. A rewrite made while the query runs
 does not appear in it, and READ is how to see one. PostgreSQL, for one, finds

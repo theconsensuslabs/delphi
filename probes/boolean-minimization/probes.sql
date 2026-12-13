@@ -1,5 +1,5 @@
 -- Predicate simplification probes for delphi, laid out on the seven axes
--- in probe-axes.md. Each probe varies one axis from the base probe,
+-- in the README. Each probe varies one axis from the base probe,
 -- `x > 5 AND x < 3`, and its note gives every coordinate:
 --
 --   verdict  unsat, valid, implied (an atom the rest implies), smaller,

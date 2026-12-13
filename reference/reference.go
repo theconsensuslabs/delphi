@@ -1,6 +1,6 @@
-// Package reference decides WHERE predicates with the procedures in
-// probes/boolean-minimization/probe-axes.md. It reads the literal tree that
-// python/translate.py writes for a predicate and its schema's premises.
+// Package reference decides WHERE predicates with the procedures the README
+// lists. It reads the literal tree that python/translate.py writes for a
+// predicate and the schema's premises.
 //
 // A Reference holds one arena sized from the work budget when it is made.
 // Online allocates nothing and never grows it. When a working set would
