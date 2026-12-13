@@ -1,7 +1,9 @@
 -- Composed predicate simplification probes for delphi. Each takes one
 -- opportunity from probes.sql (the seed) and changes several of
 -- the README's axes at once, so it passes only when the engine's rules compose.
--- Every pair of values of the five axes below appears in at least one probe.
+-- Every pair of values of the five axes below appears in at least one probe,
+-- a pairwise covering array built greedily as AETG does (Cohen, Dalal,
+-- Fredman, and Patton 1997).
 -- The note gives each probe's coordinates:
 --
 --   seed     the opportunity: bounds, int-bounds, in, bounds-ne, diff, euf,

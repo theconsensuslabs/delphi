@@ -27,23 +27,32 @@ HEADER = """-- Predicate simplification probes for delphi, laid out on the seven
 -- in the README. Each probe varies one axis from the base probe,
 -- `x > 5 AND x < 3`, and its note gives every coordinate:
 --
---   verdict  unsat, valid, implied (an atom the rest implies), smaller,
---            or sat (nothing to simplify)
---   theory   prop (opaque booleans), bounds (one column against constants),
---            bounds-ne (with <>), int-bounds (needs integer tightening),
---            diff (differences between columns), diff-ne (with <>), euf
---            (functions as opaque terms), euf+range (needs what lower()
---            returns), lin-real, lin-int, string, like, a + of two,
---            combination (needs two theories to exchange equalities), or
---            ground (no columns, decided by evaluating it)
+--   verdict  unsat, valid, implied (an atom the rest implies; Guo, Sun, and
+--            Weiss 1996; Dillig, Dillig, and Aiken 2010), smaller (Quine
+--            1955 for consensus terms), or sat (nothing to simplify)
+--   theory   prop (opaque booleans; Nieuwenhuis, Oliveras, and Tinelli
+--            2006), bounds (one column against constants; Rosenkrantz and
+--            Hunt 1980), bounds-ne (with <>), int-bounds (needs integer
+--            tightening; Guo, Sun, and Weiss 1996), diff (differences
+--            between columns; Rosenkrantz and Hunt 1980, Bellman 1958),
+--            diff-ne (with <>), euf (functions as opaque terms; Nelson and
+--            Oppen 1980), euf+range (needs what lower() returns), lin-real
+--            (Dantzig and Eaves 1973), lin-int (Pugh 1992), string, like, a
+--            + of two, combination (needs two theories to exchange
+--            equalities; Nelson and Oppen 1979), or ground (no columns,
+--            decided by evaluating it)
 --   nulls    no (NOT NULL columns), yes (a nullable column), literal, or
 --            tolerant (an operator that is TRUE or FALSE on NULL, such as
---            IS DISTINCT FROM, IS NOT TRUE, or IS NULL of an expression)
+--            IS DISTINCT FROM, IS NOT TRUE, or IS NULL of an expression);
+--            Guagliardo and Libkin 2017
 --   form     top, or-arm, distribute, split, or conditional (inside a CASE
 --            or COALESCE term)
 --   width    the size of the smallest contradictory or implying subset
---   premise  none, not-null, or check
+--   premise  none, not-null, or check (King 1981; Chakravarthy, Grant, and
+--            Minker 1990)
 --   atoms    the number of atoms
+--
+-- The README's References section has the full entries.
 --
 -- Every engine loads the same 10,000 rows: id from 1 to 10,000; x, y, z, and
 -- w as id, 7 * id, 13 * id, and 17 * id mod 1000; n as id mod 1000 except
@@ -73,7 +82,9 @@ PROBES_INTRO = HEADER[:HEADER.index("-- Every engine loads")]
 COMPOSED_INTRO = """-- Composed predicate simplification probes for delphi. Each takes one
 -- opportunity from probes.sql (the seed) and changes several of
 -- the README's axes at once, so it passes only when the engine's rules compose.
--- Every pair of values of the five axes below appears in at least one probe.
+-- Every pair of values of the five axes below appears in at least one probe,
+-- a pairwise covering array built greedily as AETG does (Cohen, Dalal,
+-- Fredman, and Patton 1997).
 -- The note gives each probe's coordinates:
 --
 --   seed     the opportunity: bounds, int-bounds, in, bounds-ne, diff, euf,

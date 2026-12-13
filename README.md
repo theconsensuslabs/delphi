@@ -25,17 +25,56 @@ right count, computed from how the rows are defined and not by any engine,
 so a simplification that changes the answer fails.
 
 `probes/boolean-minimization/probes.sql` starts from `x > 5 AND x < 3` and
-changes one axis at a time:
+changes one axis at a time. Each axis value names the paper that decides it,
+where one exists; the full entries are under References.
 
-| Axis | Values | Example |
-|---|---|---|
-| Verdict | unsatisfiable, valid, implied leaf, smaller equivalent, or satisfiable as a control | `x > 5 AND x > 3` |
-| Theory | opaque booleans; one column against constants, with `<>` or integer tightening; differences between columns; functions as opaque terms; linear arithmetic; strings and LIKE; constants only | `x < y AND y < x` |
-| Nulls | NOT NULL columns, a nullable column, NULL literals, or operators that are never unknown | `n > 5 OR n <= 5` |
-| Form | the top-level AND, an OR arm, visible only after distributing, a case split, or inside CASE or COALESCE | `(x > 5 AND x < 3) OR id = 7` |
-| Width | how many atoms the contradiction needs together | `x < y AND y < z AND z < x` |
-| Premise | none, NOT NULL, or a CHECK constraint | `x < 0` under `CHECK (x >= 0)` |
-| Atoms | 2 to 128 atoms of one shape | `x > 1 AND ... AND x > 128` |
+- **Verdict:** unsatisfiable, valid, an implied leaf, a smaller equivalent,
+  or satisfiable as a control (`x > 5 AND x > 3`). Implication between
+  comparisons is the problem Guo, Sun, and Weiss (1996) solve, and finding
+  every leaf the rest of a formula makes redundant is the simplification of
+  Dillig, Dillig, and Aiken (2010). `(p AND q) OR (NOT p AND r) OR (q AND r)`
+  drops `q AND r`, the consensus of the other two arms (Quine 1955).
+- **Theory:** what the atoms mean (`x < y AND y < x`).
+  - Opaque booleans (`p AND NOT p`): propositional satisfiability, the base
+    of DPLL(T) (Nieuwenhuis, Oliveras, and Tinelli 2006).
+  - One column against constants, alone or with `<>`, and differences
+    between columns: conjunctions of `x op c` and `x op y + c`, which
+    Rosenkrantz and Hunt (1980) decide in polynomial time without `<>` and
+    show `<>` makes hard. A contradiction among differences is a negative
+    cycle, which Bellman's (1958) shortest-path method finds.
+  - Integer tightening (`x > 1 AND x < 2`): unsatisfiable over the integers
+    only. Guo, Sun, and Weiss (1996) decide these comparisons efficiently
+    over the reals and treat the integer domain, where they are NP-hard in
+    general, separately.
+  - Functions as opaque terms (`x % 2 = 0 AND x % 2 = 1`): congruence
+    closure (Nelson and Oppen 1980).
+  - Linear arithmetic: Fourier-Motzkin elimination over the reals (Dantzig
+    and Eaves 1973) and the Omega test over the integers (Pugh 1992).
+  - Two theories together (`x = 3 AND x % 2 = 0`): the theories exchange
+    equalities, as in Nelson and Oppen (1979).
+  - Strings, LIKE, the range of `lower()`, and constants only. No paper
+    decides LIKE containment or what a function returns, and the reference
+    handles only a sound fragment of LIKE.
+- **Nulls:** NOT NULL columns, a nullable column, NULL literals, or
+  operators that are never unknown (`n > 5 OR n <= 5`). Guagliardo and
+  Libkin (2017) translate SQL's three-valued conditions into two-valued
+  logic, one formula for TRUE and one for FALSE, so the other theories
+  apply unchanged.
+- **Form:** the top-level AND, an OR arm, visible only after distributing,
+  a case split, or inside CASE or COALESCE
+  (`(x > 5 AND x < 3) OR id = 7`). A contradiction below the top level is
+  found by searching the OR structure, as DPLL(T) does (Nieuwenhuis,
+  Oliveras, and Tinelli 2006), and an arm proved false is a leaf replaced by
+  FALSE (Dillig, Dillig, and Aiken 2010).
+- **Width:** how many atoms the contradiction needs together
+  (`x < y AND y < z AND z < x`): the length of the negative cycle a
+  shortest-path check has to find (Rosenkrantz and Hunt 1980; Bellman
+  1958).
+- **Premise:** none, NOT NULL, or a CHECK constraint (`x < 0` under
+  `CHECK (x >= 0)`). Using declared constraints to simplify a query is
+  semantic query optimization (King 1981; Chakravarthy, Grant, and Minker
+  1990).
+- **Atoms:** 2 to 128 atoms of one shape (`x > 1 AND ... AND x > 128`).
 
 A contradiction inside an OR sits beside `id = 7`, so the right count is 1
 and the best plan is one primary-key lookup.
@@ -47,22 +86,31 @@ seed, or each atom ORed with `id = 7`), a nullable column, a premise only
 the CHECK constraint rules out, and zero to three rewrites in front of the
 seed (aliasing `x` with `x = w`, then `w + 0`, then `NOT (w <= 5)` for
 `w > 5`). Every pair of values from two axes appears in some probe, a
-pairwise covering array, which takes 54 probes where the full product takes
-880.
+pairwise covering array built greedily in the manner of AETG (Cohen,
+Dalal, Fredman, and Patton 1997), which takes 54 probes where the full
+product takes 880.
 
-`generate.py` writes both scripts, and `generate.py scale` writes the large
-shapes in the Scale section.
+`harvested.sql` takes predicates from the engines' own simplifier
+tests: 751 cases from Calcite, CockroachDB, DataFusion, DuckDB, and
+PostgreSQL, each noting the source file and line at the release delphi ran
+and what that engine's test expects.
+
+`generate.py` writes `probes.sql` and `composed.sql`, and
+`generate.py scale` writes the large shapes in the Scale section.
 
 Two engines decide each probe without data, to show what is possible:
 
 - `online`, in the Go package `reference/`, runs the best known procedure
   for each class that is cheap enough for a planner: DPLL(T) over the OR
-  structure, Bellman-Ford for bounds and differences, the Omega test's GCD
-  test and Fourier-Motzkin for linear arithmetic, congruence closure for
-  function terms, a sound fragment of LIKE containment, Guagliardo and
-  Libkin's two-valued translation for NULL, NOT NULL and CHECK as premises,
-  and the redundancy check of Dillig, Dillig, and Aiken (SAS 2010). Work
-  is counted in theory checks.
+  structure (Nieuwenhuis, Oliveras, and Tinelli 2006), Bellman-Ford for
+  bounds and differences (Bellman 1958), the Omega test's GCD test (Pugh
+  1992) and Fourier-Motzkin elimination (Dantzig and Eaves 1973) for linear
+  arithmetic, congruence closure for function terms (Nelson and Oppen
+  1980), a sound fragment of LIKE containment, the two-valued translation
+  for NULL (Guagliardo and Libkin 2017), NOT NULL and CHECK as premises
+  (King 1981; Chakravarthy, Grant, and Minker 1990), and the redundancy
+  check of Dillig, Dillig, and Aiken (2010). Work is counted in theory
+  checks.
 - `z3` asks the Z3 SMT solver the same questions. It decides more classes
   but costs too much per query, so it marks what is decidable at all.
 
@@ -741,3 +789,41 @@ shows each query once per variant. SPEC is a name and options after colons:
 A SQLite built with `-DSQLITE_DEBUG -DSQLITE_ENABLE_TREETRACE` from the
 amalgamation fills CHANGED BY with the parse-tree rewrites it made, such as
 constant propagation.
+
+## References
+
+- Richard Bellman. On a routing problem. *Quarterly of Applied Mathematics*
+  16(1):87-90, 1958.
+- Upen S. Chakravarthy, John Grant, and Jack Minker. Logic-based approach
+  to semantic query optimization. *ACM Transactions on Database Systems*
+  15(2):162-207, 1990.
+- D. M. Cohen, S. R. Dalal, M. L. Fredman, and G. C. Patton. The AETG
+  system: an approach to testing based on combinatorial design. *IEEE
+  Transactions on Software Engineering* 23(7):437-444, 1997.
+- George B. Dantzig and B. Curtis Eaves. Fourier-Motzkin elimination and
+  its dual. *Journal of Combinatorial Theory, Series A* 14(3):288-297, 1973.
+- Isil Dillig, Thomas Dillig, and Alex Aiken. Small formulas for large
+  programs: on-line constraint simplification in scalable static analysis.
+  *SAS 2010*, LNCS 6337:236-252.
+- Paolo Guagliardo and Leonid Libkin. A formal semantics of SQL queries,
+  its validation, and applications. *PVLDB* 11(1):27-39, 2017.
+- Sha Guo, Wei Sun, and Mark A. Weiss. Solving satisfiability and
+  implication problems in database systems. *ACM Transactions on Database
+  Systems* 21(2):270-293, 1996.
+- Jonathan J. King. QUIST: a system for semantic query optimization in
+  relational databases. *VLDB 1981*, 510-517.
+- Greg Nelson and Derek C. Oppen. Simplification by cooperating decision
+  procedures. *ACM Transactions on Programming Languages and Systems*
+  1(2):245-257, 1979.
+- Greg Nelson and Derek C. Oppen. Fast decision procedures based on
+  congruence closure. *Journal of the ACM* 27(2):356-364, 1980.
+- Robert Nieuwenhuis, Albert Oliveras, and Cesare Tinelli. Solving SAT and
+  SAT modulo theories: from an abstract Davis-Putnam-Logemann-Loveland
+  procedure to DPLL(T). *Journal of the ACM* 53(6):937-977, 2006.
+- William Pugh. The Omega test: a fast and practical integer programming
+  algorithm for dependence analysis. *Communications of the ACM*
+  35(8):102-114, 1992.
+- W. V. Quine. A way to simplify truth functions. *The American
+  Mathematical Monthly* 62(9):627-631, 1955.
+- Daniel J. Rosenkrantz and Harry B. Hunt III. Processing conjunctive
+  predicates and queries. *VLDB 1980*, 64-72.
