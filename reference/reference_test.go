@@ -2,7 +2,7 @@ package reference
 
 import (
 	"fmt"
-	"slices"
+	"math/rand/v2"
 	"strings"
 	"testing"
 )
@@ -80,6 +80,13 @@ var shapes = map[string]func(n int) *JNode{
 		}
 		return group("and", append(p, group("or", atomBound("x", "=", 1), atomBound("x", "=", 2), atomBound("x", "=", 3)))...)
 	},
+	"or-and": func(n int) *JNode {
+		var p []*JNode
+		for k := range n / 2 {
+			p = append(p, group("and", atomBound("x", "=", int64(k)), atomBound("y", "=", int64(k))))
+		}
+		return group("or", p...)
+	},
 	"cycle": func(n int) *JNode {
 		var p []*JNode
 		for k := range n {
@@ -153,6 +160,70 @@ func TestArenaAndWorkPerAtomStayFlat(t *testing.T) {
 	}
 }
 
+// At 1x, 4x, and 16x atoms, every shape gets an answer within the budget,
+// and the total work of a call grows no faster than the predicate, up to a
+// log factor: no decision rechecks the whole trail, no choice of OR scans
+// every open OR, and no leaf of a flat group rebuilds a context of every
+// sibling. Each shape runs bare and under the premises of the probes'
+// table, whose bound on length(s) is a literal the incremental bounds
+// cannot decide, on a column no shape mentions. or-and is held to this for
+// the verdict alone: each leaf's critical constraint holds the negation of
+// every other arm, and every one mentions the leaf's column, so each leaf's
+// checks read all of them.
+func TestTotalWorkPerAtomStaysFlat(t *testing.T) {
+	r := New(Budget)
+	premises, terms := tablePremises()
+	for _, table := range []bool{false, true} {
+		for name, build := range shapes {
+			if name == "cycle" {
+				continue // Bellman-Ford takes one round per variable on a cycle
+			}
+			var perAtom [3]float64
+			for i, n := range []int{64, 256, 1024} {
+				tree := &Tree{Formula: build(n)}
+				if table {
+					tree.Premises, tree.Terms = premises, terms
+				}
+				if err := r.Load(tree); err != nil {
+					t.Fatal(err)
+				}
+				res := r.Online()
+				steps := res.Steps
+				if name == "or-and" {
+					res = r.Decide()
+					steps = res.DecideSteps
+				}
+				if res.Verdict == Unknown || res.Stopped {
+					t.Errorf("%s at %d atoms, premises %v: stopped after %d steps", name, n, table, steps)
+				}
+				perAtom[i] = float64(steps) / float64(n)
+			}
+			t.Logf("%s, premises %v: steps per atom %.1f %.1f %.1f", name, table, perAtom[0], perAtom[1], perAtom[2])
+			if perAtom[2] > 2.5*perAtom[0]+4 {
+				t.Errorf("%s, premises %v: steps per atom grew from %.1f to %.1f", name, table, perAtom[0], perAtom[2])
+			}
+		}
+	}
+}
+
+// tablePremises are the premises translate.py derives from the probes'
+// CREATE TABLE: NOT NULL columns, CHECK (x >= 0), and CHECK (length(s) <= 5).
+func tablePremises() ([]*JNode, map[string]JTerm) {
+	var p []*JNode
+	for _, c := range []string{"id", "p", "q", "r", "s", "w", "x", "y", "z"} {
+		p = append(p, &JNode{K: "atom", T: str(c + " IS NULL"), Term: c + " IS NULL", Pos: false})
+	}
+	p = append(p, atomBound("x", ">=", 0), atomBound("LENGTH(s)", "<=", 5))
+	s := "s"
+	term := JTerm{F: "Length"}
+	term.Args = append(term.Args, struct {
+		Term *string `json:"term"`
+		Str  *string `json:"str"`
+		Int  *int64  `json:"int"`
+	}{Term: &s})
+	return p, map[string]JTerm{"LENGTH(s)": term}
+}
+
 // The sibling-bound shortcut and excluded points give what the full search
 // gives: the same verdict and the same redundant leaves, on every shape and
 // on each operator under AND and OR.
@@ -172,16 +243,82 @@ func TestShortcutsMatchFullSearch(t *testing.T) {
 			}
 		}
 	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range 3000 {
+		f := randomPredicate(rng, 3)
+		cases[fmt.Sprintf("random %d: %s", i, describe(f))] = f
+	}
 	full, fast := New(Budget), New(Budget)
-	full.noSiblings, full.noExcluded = true, true
+	full.noSiblings, full.noExcluded, full.noIncremental = true, true, true
+	premise := atomBound("x", ">=", 0)
 	for name, f := range cases {
-		load(t, full, f)
-		load(t, fast, f)
+		var premises []*JNode
+		if len(name)%3 == 0 {
+			premises = append(premises, premise)
+		}
+		load(t, full, f, premises...)
+		load(t, fast, f, premises...)
 		a, b := full.Online(), fast.Online()
-		if a.Verdict != b.Verdict || !slices.Equal(a.Redundant, b.Redundant) {
+		if a.Verdict != b.Verdict || !sameLeaves(a.Redundant, b.Redundant) {
 			t.Errorf("%s: full search %v %v; with shortcuts %v %v", name, a.Verdict, a.Redundant, b.Verdict, b.Redundant)
 		}
 	}
+}
+
+// sameLeaves compares the leaves two calls found. A group settled alone
+// reports its leaves as FALSE (an AND) or TRUE (an OR) where the full search
+// can report the other value first, when the leaf's context alone is
+// already unsatisfiable and both replacements hold.
+func sameLeaves(full, fast []Leaf) bool {
+	if len(full) != len(fast) {
+		return false
+	}
+	for i := range full {
+		if full[i].Text != fast[i].Text || full[i].AsTrue != fast[i].AsTrue && !full[i].AsTrue {
+			return false
+		}
+	}
+	return true
+}
+
+// randomPredicate builds a predicate of one-column bounds, a two-column
+// difference, and opaque atoms, nested up to depth.
+func randomPredicate(rng *rand.Rand, depth int) *JNode {
+	if depth == 0 || rng.IntN(3) == 0 {
+		switch rng.IntN(6) {
+		case 0:
+			a := []string{"p", "q"}[rng.IntN(2)]
+			if rng.IntN(2) == 0 {
+				return &JNode{K: "atom", T: str(a), Term: a, Pos: true}
+			}
+			return &JNode{K: "atom", T: str("NOT " + a), Term: a, Pos: false}
+		case 1:
+			c := int64(rng.IntN(5))
+			return lin(fmt.Sprintf("x - y <= %d", c), []string{"x", "y"}, []int64{1, -1}, "<=", c)
+		}
+		v := []string{"x", "y"}[rng.IntN(2)]
+		op := []string{"<", "<=", ">", ">=", "=", "<>"}[rng.IntN(6)]
+		k := []int64{1, 1, 1, 2, -1}[rng.IntN(5)]
+		c := int64(rng.IntN(7) - 1)
+		return lin(fmt.Sprintf("%d*%s %s %d", k, v, op, c), []string{v}, []int64{k}, op, c)
+	}
+	kind := []string{"and", "or"}[rng.IntN(2)]
+	parts := make([]*JNode, 1+rng.IntN(4))
+	for i := range parts {
+		parts[i] = randomPredicate(rng, depth-1)
+	}
+	return group(kind, parts...)
+}
+
+func describe(n *JNode) string {
+	if n.T != nil {
+		return *n.T
+	}
+	parts := make([]string, len(n.P))
+	for i, p := range n.P {
+		parts[i] = describe(p)
+	}
+	return "(" + strings.Join(parts, " "+strings.ToUpper(n.K)+" ") + ")"
 }
 
 // Each nogood lookup is paid for by a step the budget counts, so a call
@@ -238,6 +375,7 @@ func TestCapsGiveUnknown(t *testing.T) {
 	}
 	for name, shrink := range cases {
 		r := New(Budget)
+		r.noIncremental = true // the full check is what fills the bound arena
 		load(t, r, group("and", shapes["bounds-implied"](64), shapes["valid"](16)))
 		shrink(r)
 		res := r.Online()

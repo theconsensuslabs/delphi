@@ -1,0 +1,34 @@
+Predicates that classical_rewrite.py leaves as they are and dpllt_walkthrough.py
+settles. In each one, every OR keeps two or more arms under the known facts,
+so nothing follows without a case split. Run either script with one line:
+
+    python3 dpllt_walkthrough.py "a IN (1, 2) AND b IN (1, 2) AND c IN (1, 2) AND a < b AND b < c"
+
+Always false
+
+    a IN (1, 2) AND b IN (1, 2) AND c IN (1, 2) AND a < b AND b < c
+        three increasing values from a set of two
+    a IN (1, 2) AND b IN (1, 2) AND c IN (1, 2) AND a <> b AND b <> c AND a <> c
+        three different values from a set of two (pigeonhole)
+    ((x = 1 AND y = 1) OR (x = 2 AND y = 2)) AND x <> y
+        every arm makes x equal y
+    (x > 5 OR y > 5) AND (x > 5 OR y <= 5) AND (x <= 5 OR y > 5) AND (x <= 5 OR y <= 5)
+        all four combinations of two cutoffs are ruled out
+
+Always true
+
+    (x > 5 AND y > 5) OR (x > 5 AND y <= 5) OR (x <= 5 AND y > 5) OR (x <= 5 AND y <= 5)
+        the four arms cover every combination
+
+Simplified
+
+    status IN (1, 2) AND status > 0
+        status IN (1, 2)
+    (age < 18 OR age > 65) AND age <> 30
+        age < 18 OR age > 65
+    x IN (1, 2) AND (x = 1 OR x = 2 OR y = 3)
+        x IN (1, 2)
+    x IN (1, 2) AND x NOT IN (2, 3)
+        x = 1
+    (x < y OR x > y) AND (x = 1 OR x = 2) AND (y = 1 OR y = 2) AND (x = y OR x > 1)
+        x = 2 AND y = 1

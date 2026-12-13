@@ -6,8 +6,10 @@
 -- Fredman, and Patton 1997).
 -- The note gives each probe's coordinates:
 --
---   seed     the opportunity: bounds, int-bounds, in, bounds-ne, diff, euf,
---            lin-int, like, or prop (each unsatisfiable), implied, or valid
+--   seed     the opportunity, named by probes.sql's theory values:
+--            interval, integer, set, substitution, cycle, term-substitution
+--            (substitution into x % 2), linear-int, like-prefix, or
+--            complement (each unsatisfiable), implied, or valid
 --   verdict  what Z3 concludes about the whole predicate: unsat, valid,
 --            redundant (some leaf can become TRUE or FALSE), or sat
 --   form     top; conjunct (beside y >= 0); or-arm (beside OR id = 7);
@@ -42,57 +44,57 @@ INSERT INTO t
          i % 2 = 0, i % 3 = 0, i % 5 = 0, CAST(i AS VARCHAR) FROM g;
 ANALYZE t;
 ---
-SELECT count(*) FROM t WHERE x > 5 AND x < 3; -- assert result 0 and empty and reads <= 50 # seed=bounds verdict=unsat form=top nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7); -- assert result 1 and reads <= 50 # seed=bounds verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE x > 1 AND x < 2; -- assert result 0 and empty and reads <= 50 # seed=int-bounds verdict=unsat form=top nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (x > 1 OR id = 7) AND (x < 2 OR id = 7); -- assert result 1 and reads <= 50 # seed=int-bounds verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (x IN (1, 2) AND x IN (3, 4)) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=in verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4))); -- assert result 0 and empty and reads <= 50 # seed=in verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE NOT (NOT (x = 1) OR NOT (x <> 1)); -- assert result 0 and empty and reads <= 50 # seed=bounds-ne verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7); -- assert result 1 and reads <= 50 # seed=bounds-ne verdict=redundant form=distribute nulls=yes premise=check depth=0 steps=none
-SELECT count(*) FROM t WHERE (n < y AND y < n) OR id = 7; -- assert result 1 and reads <= 50 # seed=diff verdict=redundant form=or-arm nulls=yes premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (x < y OR id = 7) AND (y < x OR id = 7); -- assert result 1 and reads <= 50 # seed=diff verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=euf verdict=unsat form=conjunct nulls=yes premise=check depth=0 steps=none
-SELECT count(*) FROM t WHERE NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1)); -- assert result 0 and empty and reads <= 50 # seed=euf verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (x + y = 1 AND x - y = 0) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=lin-int verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7); -- assert result 1 and reads <= 50 # seed=lin-int verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (s LIKE '1%' AND s LIKE '2%') AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=like verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (s LIKE '1%' AND s LIKE '2%') OR id = 7; -- assert result 1 and reads <= 50 # seed=like verdict=redundant form=or-arm nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%')); -- assert result 0 and empty and reads <= 50 # seed=like verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7); -- assert result 1 and reads <= 50 # seed=like verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE p AND (NOT p OR length(s) > 5); -- assert result 0 and empty and reads <= 50 # seed=prop verdict=unsat form=top nulls=no premise=check depth=0 steps=none
-SELECT count(*) FROM t WHERE (p AND NOT p) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=prop verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (p AND NOT p) OR id = 7; -- assert result 1 and reads <= 50 # seed=prop verdict=redundant form=or-arm nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE (p OR id = 7) AND (NOT p OR id = 7); -- assert result 1 and reads <= 50 # seed=prop verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE x > 5 AND x < 3; -- assert result 0 and empty and reads <= 50 # seed=interval verdict=unsat form=top nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7); -- assert result 1 and reads <= 50 # seed=interval verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE x > 1 AND x < 2; -- assert result 0 and empty and reads <= 50 # seed=integer verdict=unsat form=top nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (x > 1 OR id = 7) AND (x < 2 OR id = 7); -- assert result 1 and reads <= 50 # seed=integer verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (x IN (1, 2) AND x IN (3, 4)) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=set verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4))); -- assert result 0 and empty and reads <= 50 # seed=set verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE NOT (NOT (x = 1) OR NOT (x <> 1)); -- assert result 0 and empty and reads <= 50 # seed=substitution verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7); -- assert result 1 and reads <= 50 # seed=substitution verdict=redundant form=distribute nulls=yes premise=check depth=0 steps=none
+SELECT count(*) FROM t WHERE (n < y AND y < n) OR id = 7; -- assert result 1 and reads <= 50 # seed=cycle verdict=redundant form=or-arm nulls=yes premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (x < y OR id = 7) AND (y < x OR id = 7); -- assert result 1 and reads <= 50 # seed=cycle verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=term-substitution verdict=unsat form=conjunct nulls=yes premise=check depth=0 steps=none
+SELECT count(*) FROM t WHERE NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1)); -- assert result 0 and empty and reads <= 50 # seed=term-substitution verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (x + y = 1 AND x - y = 0) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=linear-int verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7); -- assert result 1 and reads <= 50 # seed=linear-int verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (s LIKE '1%' AND s LIKE '2%') AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=like-prefix verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (s LIKE '1%' AND s LIKE '2%') OR id = 7; -- assert result 1 and reads <= 50 # seed=like-prefix verdict=redundant form=or-arm nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%')); -- assert result 0 and empty and reads <= 50 # seed=like-prefix verdict=unsat form=demorgan nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7); -- assert result 1 and reads <= 50 # seed=like-prefix verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE p AND (NOT p OR length(s) > 5); -- assert result 0 and empty and reads <= 50 # seed=complement verdict=unsat form=top nulls=no premise=check depth=0 steps=none
+SELECT count(*) FROM t WHERE (p AND NOT p) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=complement verdict=unsat form=conjunct nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (p AND NOT p) OR id = 7; -- assert result 1 and reads <= 50 # seed=complement verdict=redundant form=or-arm nulls=no premise=none depth=0 steps=none
+SELECT count(*) FROM t WHERE (p OR id = 7) AND (NOT p OR id = 7); -- assert result 1 and reads <= 50 # seed=complement verdict=redundant form=distribute nulls=no premise=none depth=0 steps=none
 SELECT count(*) FROM t WHERE x > 5 AND x > 3; -- assert result 9940 # seed=implied verdict=redundant form=top nulls=no premise=none depth=0 steps=none
 SELECT count(*) FROM t WHERE NOT (NOT (x > 5) OR NOT (x > 3)); -- assert result 9940 # seed=implied verdict=redundant form=demorgan nulls=no premise=none depth=0 steps=none
 SELECT count(*) FROM t WHERE n > 5 OR n <= 5; -- assert result 9000 # seed=valid verdict=sat form=top nulls=yes premise=none depth=0 steps=none
 SELECT count(*) FROM t WHERE (x > 5 OR x <= 5) OR id = 7; -- assert result 10000 # seed=valid verdict=valid form=or-arm nulls=no premise=none depth=0 steps=none
-SELECT count(*) FROM t WHERE ((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=bounds verdict=unsat form=conjunct nulls=yes premise=check depth=1 steps=alias
-SELECT count(*) FROM t WHERE ((w > 1) AND x = w AND x < 2) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=int-bounds verdict=unsat form=conjunct nulls=no premise=none depth=1 steps=alias
-SELECT count(*) FROM t WHERE ((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR id = 7); -- assert result 1 and reads <= 50 # seed=in verdict=redundant form=distribute nulls=no premise=none depth=1 steps=alias
-SELECT count(*) FROM t WHERE (w = 1) AND x = w AND x <> 1; -- assert result 0 and empty and reads <= 50 # seed=bounds-ne verdict=unsat form=top nulls=no premise=none depth=1 steps=alias
-SELECT count(*) FROM t WHERE (w < y) AND x = w AND y < x; -- assert result 0 and empty and reads <= 50 # seed=diff verdict=unsat form=top nulls=no premise=none depth=1 steps=alias
-SELECT count(*) FROM t WHERE (w % 2 = 0) AND x = w AND x % 2 = 1; -- assert result 0 and empty and reads <= 50 # seed=euf verdict=unsat form=top nulls=no premise=none depth=1 steps=alias
-SELECT count(*) FROM t WHERE ((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) OR id = 7; -- assert result 1 and reads <= 50 # seed=lin-int verdict=redundant form=or-arm nulls=yes premise=check depth=1 steps=alias
-SELECT count(*) FROM t WHERE NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5); -- assert result 0 and empty and reads <= 50 # seed=like verdict=unsat form=top nulls=no premise=check depth=1 steps=flip
-SELECT count(*) FROM t WHERE NOT (NOT (NOT (NOT (p))) OR NOT (NOT p)); -- assert result 0 and empty and reads <= 50 # seed=prop verdict=unsat form=demorgan nulls=no premise=none depth=1 steps=flip
+SELECT count(*) FROM t WHERE ((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=interval verdict=unsat form=conjunct nulls=yes premise=check depth=1 steps=alias
+SELECT count(*) FROM t WHERE ((w > 1) AND x = w AND x < 2) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=integer verdict=unsat form=conjunct nulls=no premise=none depth=1 steps=alias
+SELECT count(*) FROM t WHERE ((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR id = 7); -- assert result 1 and reads <= 50 # seed=set verdict=redundant form=distribute nulls=no premise=none depth=1 steps=alias
+SELECT count(*) FROM t WHERE (w = 1) AND x = w AND x <> 1; -- assert result 0 and empty and reads <= 50 # seed=substitution verdict=unsat form=top nulls=no premise=none depth=1 steps=alias
+SELECT count(*) FROM t WHERE (w < y) AND x = w AND y < x; -- assert result 0 and empty and reads <= 50 # seed=cycle verdict=unsat form=top nulls=no premise=none depth=1 steps=alias
+SELECT count(*) FROM t WHERE (w % 2 = 0) AND x = w AND x % 2 = 1; -- assert result 0 and empty and reads <= 50 # seed=term-substitution verdict=unsat form=top nulls=no premise=none depth=1 steps=alias
+SELECT count(*) FROM t WHERE ((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) OR id = 7; -- assert result 1 and reads <= 50 # seed=linear-int verdict=redundant form=or-arm nulls=yes premise=check depth=1 steps=alias
+SELECT count(*) FROM t WHERE NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5); -- assert result 0 and empty and reads <= 50 # seed=like-prefix verdict=unsat form=top nulls=no premise=check depth=1 steps=flip
+SELECT count(*) FROM t WHERE NOT (NOT (NOT (NOT (p))) OR NOT (NOT p)); -- assert result 0 and empty and reads <= 50 # seed=complement verdict=unsat form=demorgan nulls=no premise=none depth=1 steps=flip
 SELECT count(*) FROM t WHERE ((w > 5) AND x = w AND x > 3) OR id = 7; -- assert result 71 # seed=implied verdict=redundant form=or-arm nulls=no premise=none depth=1 steps=alias
 SELECT count(*) FROM t WHERE ((x + 0) > 5 OR x <= 5) AND y >= 0; -- assert result 10000 # seed=valid verdict=redundant form=conjunct nulls=no premise=none depth=1 steps=fold
-SELECT count(*) FROM t WHERE NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3)); -- assert result 0 and empty and reads <= 50 # seed=bounds verdict=unsat form=demorgan nulls=no premise=none depth=2 steps=alias+fold
-SELECT count(*) FROM t WHERE (((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR id = 7; -- assert result 1 and reads <= 50 # seed=int-bounds verdict=redundant form=or-arm nulls=no premise=check depth=2 steps=alias+fold
-SELECT count(*) FROM t WHERE ((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(s) > 5); -- assert result 0 and empty and reads <= 50 # seed=in verdict=unsat form=top nulls=yes premise=check depth=2 steps=alias+fold
-SELECT count(*) FROM t WHERE (((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=bounds-ne verdict=unsat form=conjunct nulls=no premise=none depth=2 steps=alias+fold
-SELECT count(*) FROM t WHERE (((w + 0) < y) AND x = w AND y < x) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=diff verdict=unsat form=conjunct nulls=no premise=none depth=2 steps=alias+fold
-SELECT count(*) FROM t WHERE (((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7; -- assert result 1 and reads <= 50 # seed=euf verdict=redundant form=or-arm nulls=no premise=none depth=2 steps=alias+fold
-SELECT count(*) FROM t WHERE NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0)); -- assert result 0 and empty and reads <= 50 # seed=lin-int verdict=unsat form=demorgan nulls=no premise=none depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3)); -- assert result 0 and empty and reads <= 50 # seed=interval verdict=unsat form=demorgan nulls=no premise=none depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE (((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR id = 7; -- assert result 1 and reads <= 50 # seed=integer verdict=redundant form=or-arm nulls=no premise=check depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE ((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(s) > 5); -- assert result 0 and empty and reads <= 50 # seed=set verdict=unsat form=top nulls=yes premise=check depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE (((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=substitution verdict=unsat form=conjunct nulls=no premise=none depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE (((w + 0) < y) AND x = w AND y < x) AND y >= 0; -- assert result 0 and empty and reads <= 50 # seed=cycle verdict=unsat form=conjunct nulls=no premise=none depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE (((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7; -- assert result 1 and reads <= 50 # seed=term-substitution verdict=redundant form=or-arm nulls=no premise=none depth=2 steps=alias+fold
+SELECT count(*) FROM t WHERE NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0)); -- assert result 0 and empty and reads <= 50 # seed=linear-int verdict=unsat form=demorgan nulls=no premise=none depth=2 steps=alias+fold
 SELECT count(*) FROM t WHERE (((w + 0) > 5) AND n = w OR id = 7) AND (n > 3 OR id = 7); -- assert result 41 # seed=implied verdict=redundant form=distribute nulls=yes premise=none depth=2 steps=alias+fold
 SELECT count(*) FROM t WHERE NOT (NOT (NOT ((x + 0) <= 5)) AND NOT (x <= 5)); -- assert result 10000 # seed=valid verdict=valid form=demorgan nulls=no premise=none depth=2 steps=fold+flip
-SELECT count(*) FROM t WHERE ((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7; -- assert result 1 and reads <= 50 # seed=bounds verdict=redundant form=or-arm nulls=no premise=none depth=3 steps=alias+fold+flip
-SELECT count(*) FROM t WHERE NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2)); -- assert result 0 and empty and reads <= 50 # seed=int-bounds verdict=unsat form=demorgan nulls=yes premise=none depth=3 steps=alias+fold+flip
-SELECT count(*) FROM t WHERE ((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4)) OR id = 7; -- assert result 1 and reads <= 50 # seed=in verdict=redundant form=or-arm nulls=no premise=none depth=3 steps=alias+fold+flip
-SELECT count(*) FROM t WHERE ((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7; -- assert result 1 and reads <= 50 # seed=bounds-ne verdict=redundant form=or-arm nulls=no premise=none depth=3 steps=alias+fold+flip
-SELECT count(*) FROM t WHERE NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x OR length(s) > 5))); -- assert result 0 and empty and reads <= 50 # seed=diff verdict=unsat form=demorgan nulls=no premise=check depth=3 steps=alias+fold+flip
-SELECT count(*) FROM t WHERE ((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2 = 1 OR id = 7); -- assert result 1 and reads <= 50 # seed=euf verdict=redundant form=distribute nulls=no premise=none depth=3 steps=alias+fold+flip
-SELECT count(*) FROM t WHERE (NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0; -- assert result 0 and empty and reads <= 50 # seed=lin-int verdict=unsat form=top nulls=no premise=none depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE ((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7; -- assert result 1 and reads <= 50 # seed=interval verdict=redundant form=or-arm nulls=no premise=none depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2)); -- assert result 0 and empty and reads <= 50 # seed=integer verdict=unsat form=demorgan nulls=yes premise=none depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE ((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4)) OR id = 7; -- assert result 1 and reads <= 50 # seed=set verdict=redundant form=or-arm nulls=no premise=none depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE ((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7; -- assert result 1 and reads <= 50 # seed=substitution verdict=redundant form=or-arm nulls=no premise=none depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x OR length(s) > 5))); -- assert result 0 and empty and reads <= 50 # seed=cycle verdict=unsat form=demorgan nulls=no premise=check depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE ((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2 = 1 OR id = 7); -- assert result 1 and reads <= 50 # seed=term-substitution verdict=redundant form=distribute nulls=no premise=none depth=3 steps=alias+fold+flip
+SELECT count(*) FROM t WHERE (NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0; -- assert result 0 and empty and reads <= 50 # seed=linear-int verdict=unsat form=top nulls=no premise=none depth=3 steps=alias+fold+flip
 SELECT count(*) FROM t WHERE ((NOT ((w + 0) <= 5)) AND x = w AND x > 3) AND y >= 0; -- assert result 70 # seed=implied verdict=redundant form=conjunct nulls=no premise=none depth=3 steps=alias+fold+flip

@@ -2,6 +2,7 @@
 
   generate.py probes            rewrites probes.sql beside this file
   generate.py composed          rewrites composed.sql beside this file
+  generate.py case-split        rewrites case-split.sql beside this file
   generate.py scale DIRECTORY [deep]
                                 writes one file per scale family into
                                 DIRECTORY, as balanced trees or, with deep,
@@ -30,17 +31,23 @@ HEADER = """-- Predicate simplification probes for delphi, laid out on the seven
 --   verdict  unsat, valid, implied (an atom the rest implies; Guo, Sun, and
 --            Weiss 1996; Dillig, Dillig, and Aiken 2010), smaller (Quine
 --            1955 for consensus terms), or sat (nothing to simplify)
---   theory   prop (opaque booleans; Nieuwenhuis, Oliveras, and Tinelli
---            2006), bounds (one column against constants; Rosenkrantz and
---            Hunt 1980), bounds-ne (with <>), int-bounds (needs integer
---            tightening; Guo, Sun, and Weiss 1996), diff (differences
---            between columns; Rosenkrantz and Hunt 1980, Bellman 1958),
---            diff-ne (with <>), euf (functions as opaque terms; Nelson and
---            Oppen 1980), euf+range (needs what lower() returns), lin-real
---            (Dantzig and Eaves 1973), lin-int (Pugh 1992), string, like, a
---            + of two, combination (needs two theories to exchange
---            equalities; Nelson and Oppen 1979), or ground (no columns,
---            decided by evaluating it)
+--   theory   the mechanism that decides the probe: ground (no columns, decided by evaluating it),
+--            duplicate (the same atom twice), complement (an atom and the
+--            same atom negated), reflexive (a term compared with itself), prop
+--            (propositional reasoning over several atoms; Nieuwenhuis,
+--            Oliveras, and Tinelli 2006), substitution (t = c put in place
+--            of t elsewhere, then folded), column-equality (x = y shares
+--            facts between the columns; Nelson and Oppen 1980), interval
+--            (a low and high bound per column; Rosenkrantz and Hunt 1980),
+--            set (IN lists intersected), set-distinct (IN lists with <>
+--            between columns, which needs a case split), integer (open
+--            bounds rounded to integers; Guo, Sun, and Weiss 1996), chain
+--            (a constant bound pushed along x > y), cycle (a closure over
+--            comparisons between columns; Bellman 1958), linear (sums over
+--            columns; Dantzig and Eaves 1973), linear-int (sums over the
+--            integers; Pugh 1992), like-prefix (LIKE 'a%' as a range),
+--            like-contain (substrings between patterns), or function (what
+--            a function can return)
 --   nulls    no (NOT NULL columns), yes (a nullable column), literal, or
 --            tolerant (an operator that is TRUE or FALSE on NULL, such as
 --            IS DISTINCT FROM, IS NOT TRUE, or IS NULL of an expression);
@@ -87,8 +94,10 @@ COMPOSED_INTRO = """-- Composed predicate simplification probes for delphi. Each
 -- Fredman, and Patton 1997).
 -- The note gives each probe's coordinates:
 --
---   seed     the opportunity: bounds, int-bounds, in, bounds-ne, diff, euf,
---            lin-int, like, or prop (each unsatisfiable), implied, or valid
+--   seed     the opportunity, named by probes.sql's theory values:
+--            interval, integer, set, substitution, cycle, term-substitution
+--            (substitution into x % 2), linear-int, like-prefix, or
+--            complement (each unsatisfiable), implied, or valid
 --   verdict  what Z3 concludes about the whole predicate: unsat, valid,
 --            redundant (some leaf can become TRUE or FALSE), or sat
 --   form     top; conjunct (beside y >= 0); or-arm (beside OR id = 7);
@@ -109,7 +118,7 @@ def count(predicate):
   return evaluate.count(node, evaluate.ROWS["probes.sql"])
 
 
-BASE = dict(verdict="unsat", theory="bounds", nulls="no", form="top", width="2", premise="none", atoms="2")
+BASE = dict(verdict="unsat", theory="interval", nulls="no", form="top", width="2", premise="none", atoms="2")
 
 
 def assertion(predicate, check):
@@ -170,92 +179,97 @@ def write_probes():
   section("Base: an unsatisfiable pair of bounds on one column.")
   probe("x > 5 AND x < 3", "empty")
 
-  section("Verdict: what the simplifier should conclude.")
-  probe("x > 5 OR x <= 5", verdict="valid")
-  probe("x > 5 AND x > 3", verdict="implied")
-  probe("s LIKE '%123%' AND s LIKE '%12%'", verdict="implied", theory="like")
-  probe("s LIKE '%12%' AND s LIKE '%12%'", verdict="implied", theory="like")
-  probe("s LIKE '%99%' OR s LIKE '%99%'", verdict="implied", theory="like", form="or-arm")
-  probe("x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
-  probe("x = 1 OR (x = 1 AND s LIKE '%99%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="3")
-  probe("(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
-  probe("(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')", verdict="smaller", theory="bounds+like", form="or-arm", width="1", atoms="4")
-  probe("(p AND q) OR (NOT p AND r) OR (q AND r)", verdict="smaller", theory="prop", form="or-arm", width="3", atoms="6")
-  probe("x = 0 OR x = 6 OR x = 12 OR x = 18", verdict="smaller", form="or-arm", width="1", atoms="4")
-
-  section("Atom theory: what the atoms mean.")
-  probe("p AND NOT p", "empty", theory="prop")
-  probe("x IN (1, 2) AND x IN (3, 4)", "empty", atoms="4")
-  probe("x = 1 AND x <> 1", "empty", theory="bounds-ne")
-  probe("x > 1 AND x < 2", "empty", theory="int-bounds")
-  probe("x < y AND y < x", "empty", theory="diff")
-  probe("x <= y - 3 AND y <= x", "empty", theory="diff")
-  probe("x IN (0, 1) AND y IN (0, 1) AND z IN (0, 1) AND x <> y AND y <> z AND x <> z", "empty", theory="diff-ne", width="6", atoms="9")
-  probe("x % 2 = 0 AND x % 2 = 1", "empty", theory="euf")
-  probe("s = '12' AND s = '13'", "empty", theory="string")
-  probe("lower(s) = 'ABC'", "empty", theory="euf+range", width="1", atoms="1")
-  probe("x + y > 10 AND x < 2 AND y < 2", "empty", theory="lin-real", width="3", atoms="3")
-  probe("2 * x = 3", "empty", theory="lin-int", width="1", atoms="1")
-  probe("x + y = 1 AND x - y = 0", "empty", theory="lin-int")
-  probe("s LIKE '%123%' AND NOT s LIKE '%12%'", "empty", theory="like")
-  probe("s LIKE '1%' AND s LIKE '2%'", "empty", theory="like")
-  probe("s = '12' AND s LIKE '%3%'", "empty", theory="string+like")
+  section("Theory, syntax: decided without knowing what the columns hold.")
   probe("'12' = '13'", "empty", theory="ground", width="1", atoms="1")
+  probe("p AND NOT p", "empty", theory="complement")
+  section("Theory, substitution: t = c put in place of t in the other atoms, then folded.")
+  probe("x = 1 AND x <> 1", "empty", theory="substitution")
+  probe("x % 2 = 0 AND x % 2 = 1", "empty", theory="substitution")
+  probe("s = '12' AND s = '13'", "empty", theory="substitution")
+  probe("s = '12' AND s LIKE '%3%'", "empty", theory="substitution")
+  probe("x = 3 AND x % 2 = 0", "empty", theory="substitution")
+  probe("s = '12' AND lower(s) = 'ab'", "empty", theory="substitution")
+  section("Theory, column equality: x = y lets facts about one column apply to the other.")
+  probe("x = y AND x % 2 = 0 AND y % 2 = 1", "empty", theory="column-equality", width="3", atoms="3")
+  section("Theory, one column against constants: IN lists and integers, beside the base probe's interval.")
+  probe("x IN (1, 2) AND x IN (3, 4)", "empty", theory="set", atoms="4")
+  probe("x > 1 AND x < 2", "empty", theory="integer")
+  probe("x IN (0, 1) AND y IN (0, 1) AND z IN (0, 1) AND x <> y AND y <> z AND x <> z", "empty", theory="set-distinct", width="6", atoms="9")
+  section("Theory, differences between columns, with no constant to anchor them.")
+  probe("x < y AND y < x", "empty", theory="cycle")
+  probe("x <= y - 3 AND y <= x", "empty", theory="cycle")
+  section("Theory, linear arithmetic: sums over several columns.")
+  probe("x + y > 10 AND x < 2 AND y < 2", "empty", theory="linear", width="3", atoms="3")
+  probe("2 * x = 3", "empty", theory="linear-int", width="1", atoms="1")
+  probe("x + y = 1 AND x - y = 0", "empty", theory="linear-int")
+  section("Theory, strings: LIKE prefixes and substrings.")
+  probe("s LIKE '1%' AND s LIKE '2%'", "empty", theory="like-prefix")
+  probe("s LIKE '%123%' AND NOT s LIKE '%12%'", "empty", theory="like-contain")
+  section("Theory, functions: what a function can return.")
+  probe("lower(s) = 'ABC'", "empty", theory="function", width="1", atoms="1")
 
-  section("Theory combination: the contradiction needs facts from two theories.")
-  probe("x = 3 AND x % 2 = 0", "empty", theory="combination")
-  probe("x = y AND x % 2 = 0 AND y % 2 = 1", "empty", theory="combination", width="3", atoms="3")
-  probe("s = '12' AND lower(s) = 'ab'", "empty", theory="combination")
+  section("Width: how many atoms the contradiction needs together.")
+  probe("x > y AND y > 5 AND x < 3", "empty", theory="chain", width="3", atoms="3")
+  probe("x > y AND y > z AND z > 5 AND x < 3", "empty", theory="chain", width="4", atoms="4")
+  probe("x > y AND y > z AND z > w AND w > 5 AND x < 3", "empty", theory="chain", width="5", atoms="5")
+  probe("x < y AND y < z AND z < x", "empty", theory="cycle", width="3", atoms="3")
+  probe("x < y AND y < z AND z < w AND w < x", "empty", theory="cycle", width="4", atoms="4")
 
-  section("Truth values: n is NULL on every tenth row; the other columns are NOT NULL.")
-  probe("n > 5 AND n < 3", "empty", nulls="yes")
-  probe("n > 5 OR n <= 5", verdict="valid", nulls="yes")
-  probe("NOT (n = 1) OR n = 1", verdict="valid", theory="bounds-ne", nulls="yes")
-  probe("n IS NULL OR n IS NOT NULL", verdict="valid", nulls="yes")
-  probe("n <> n", "empty", theory="diff", nulls="yes", width="1", atoms="1")
-  probe("n = 1 AND n IS NULL", "empty", nulls="yes")
-  probe("x NOT IN (1, NULL)", "empty", nulls="literal", width="1", atoms="2")
-  probe("(n > 5) IS TRUE AND (n < 3) IS TRUE", "empty", nulls="tolerant")
-  probe("n > 5 OR (n > 5) IS NOT TRUE", verdict="valid", nulls="tolerant")
-  probe("n IS NOT DISTINCT FROM 5 AND n IS DISTINCT FROM 5", "empty", theory="bounds-ne", nulls="tolerant")
-  probe("(n + x) IS NULL AND n IS NOT NULL", "empty", theory="prop", nulls="tolerant")
-
-  section("Structure: how far the contradiction sits from the top-level AND.")
+  section("Form: where the contradiction sits in the boolean structure.")
   probe("(x > 5 AND x < 3) OR id = 7", "signal", form="or-arm", atoms="3")
-  probe("(x = 1 AND x = 2) OR id = 7", "signal", form="or-arm", atoms="3")
-  probe("(p AND NOT p) OR id = 7", "signal", theory="prop", form="or-arm", atoms="3")
+  probe("(x = 1 AND x = 2) OR id = 7", "signal", theory="substitution", form="or-arm", atoms="3")
+  probe("(p AND NOT p) OR id = 7", "signal", theory="complement", form="or-arm", atoms="3")
   probe("x >= 10 AND (x < 3 OR x < 7)", "empty", form="distribute", atoms="3")
-  probe("(x = 1 OR x = 2) AND (x = 3 OR x = 4)", "empty", form="distribute", atoms="4")
-  probe("(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1", "empty", theory="bounds-ne", form="split", width="3", atoms="5")
+  probe("(x = 1 OR x = 2) AND (x = 3 OR x = 4)", "empty", theory="set", form="distribute", atoms="4")
+  probe("(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1", "empty", theory="substitution", form="split", width="3", atoms="5")
   probe("CASE WHEN x > 5 THEN x ELSE 5 END < 3", "empty", form="conditional")
   probe("COALESCE(n, 5) < 3 AND n > 5", "empty", nulls="tolerant", form="conditional")
 
-  section("Width: how many atoms the contradiction needs together.")
-  probe("x > y AND y > 5 AND x < 3", "empty", theory="diff", width="3", atoms="3")
-  probe("x > y AND y > z AND z > 5 AND x < 3", "empty", theory="diff", width="4", atoms="4")
-  probe("x > y AND y > z AND z > w AND w > 5 AND x < 3", "empty", theory="diff", width="5", atoms="5")
-  probe("x < y AND y < z AND z < x", "empty", theory="diff", width="3", atoms="3")
-  probe("x < y AND y < z AND z < w AND w < x", "empty", theory="diff", width="4", atoms="4")
+  section("Nulls: n is NULL on every tenth row, and the other columns are NOT NULL.")
+  probe("n > 5 AND n < 3", "empty", nulls="yes")
+  probe("n > 5 OR n <= 5", verdict="valid", nulls="yes")
+  probe("NOT (n = 1) OR n = 1", verdict="valid", theory="complement", nulls="yes")
+  probe("n IS NULL OR n IS NOT NULL", theory="complement", verdict="valid", nulls="yes")
+  probe("n <> n", "empty", theory="reflexive", nulls="yes", width="1", atoms="1")
+  probe("n = 1 AND n IS NULL", "empty", theory="substitution", nulls="yes")
+  probe("x NOT IN (1, NULL)", "empty", theory="set", nulls="literal", width="1", atoms="2")
+  probe("(n > 5) IS TRUE AND (n < 3) IS TRUE", "empty", nulls="tolerant")
+  probe("n > 5 OR (n > 5) IS NOT TRUE", theory="complement", verdict="valid", nulls="tolerant")
+  probe("n IS NOT DISTINCT FROM 5 AND n IS DISTINCT FROM 5", "empty", theory="complement", nulls="tolerant")
+  probe("(n + x) IS NULL AND n IS NOT NULL", "empty", theory="function", nulls="tolerant")
 
-  section("Premises: x is NOT NULL with CHECK (x >= 0), and s has CHECK (length(s) <= 5), where the engine accepts one.")
-  probe("x IS NULL", "empty", premise="not-null", width="1", atoms="1")
+  section("Premise: x is NOT NULL with CHECK (x >= 0), and s has CHECK (length(s) <= 5), where the engine accepts one.")
+  probe("x IS NULL", "empty", theory="complement", premise="not-null", width="1", atoms="1")
   probe("x < 0", "empty", premise="check", width="1", atoms="1")
   probe("x < 0 OR id = 7", "signal", premise="check", form="or-arm", width="1")
   # Column statistics cannot decide this one: they bound s, not length(s).
-  probe("length(s) > 5", "empty", theory="euf", premise="check", width="1", atoms="1")
+  probe("length(s) > 5", "empty", theory="interval", premise="check", width="1", atoms="1")
   probe("x >= 0 AND id = 7", "signal", verdict="implied", premise="check", width="1")
 
-  section("Ordinary filters: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.")
+  section("Verdict: what the rewrite should produce, beside the base probe's unsatisfiable.")
+  probe("x > 5 OR x <= 5", verdict="valid")
+  probe("x > 5 AND x > 3", verdict="implied")
+  probe("s LIKE '%123%' AND s LIKE '%12%'", verdict="implied", theory="like-contain")
+  probe("s LIKE '%12%' AND s LIKE '%12%'", verdict="implied", theory="duplicate")
+  probe("s LIKE '%99%' OR s LIKE '%99%'", verdict="implied", theory="duplicate", form="or-arm")
+  probe("x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')", verdict="smaller", theory="prop", form="or-arm", width="1", atoms="4")
+  probe("x = 1 OR (x = 1 AND s LIKE '%99%')", verdict="smaller", theory="prop", form="or-arm", width="1", atoms="3")
+  probe("(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')", verdict="smaller", theory="prop", form="or-arm", width="1", atoms="4")
+  probe("(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')", verdict="smaller", theory="prop", form="or-arm", width="1", atoms="4")
+  probe("(p AND q) OR (NOT p AND r) OR (q AND r)", verdict="smaller", theory="prop", form="or-arm", width="3", atoms="6")
+  probe("x = 0 OR x = 6 OR x = 12 OR x = 18", theory="set", verdict="smaller", form="or-arm", width="1", atoms="4")
+
+  section("Controls: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.")
   for n in (2, 8, 32, 128):
     probe(ordinary(n), verdict="sat", form="top", width="0", atoms=str(n))
 
-  section("Scale: the same shapes with more atoms.")
+  section("Atoms: the same shapes with more atoms.")
   for n in (8, 32, 128):
     probe("x < 1 AND " + chain(n - 1, 1, ">"), "empty", atoms=str(n))
   for n in (8, 32, 128):
     probe(chain(n, 1, ">"), verdict="implied", atoms=str(n))
   for n in (8, 32, 128):
-    probe(" OR ".join("id = %d" % (1 + 5 * k) for k in range(n)), verdict="smaller", form="or-arm", width="1", atoms=str(n))
+    probe(" OR ".join("id = %d" % (1 + 5 * k) for k in range(n)), verdict="smaller", theory="set", form="or-arm", width="1", atoms=str(n))
 
   open(os.path.join(HERE, "probes.sql"), "w").write(HEADER + "\n".join(out) + "\n")
   print(len([l for l in out if not l.startswith("--")]), "probes")
@@ -267,15 +281,15 @@ def write_probes():
 # one probe (a pairwise covering array, chosen greedily), and z3 labels each
 # probe's verdict, since a context can change it.
 SEEDS = {
-  "bounds": ("AND", ["x > 5", "x < 3"]),
-  "int-bounds": ("AND", ["x > 1", "x < 2"]),
-  "in": ("AND", ["x IN (1, 2)", "x IN (3, 4)"]),
-  "bounds-ne": ("AND", ["x = 1", "x <> 1"]),
-  "diff": ("AND", ["x < y", "y < x"]),
-  "euf": ("AND", ["x % 2 = 0", "x % 2 = 1"]),
-  "lin-int": ("AND", ["x + y = 1", "x - y = 0"]),
-  "like": ("AND", ["s LIKE '1%'", "s LIKE '2%'"]),
-  "prop": ("AND", ["p", "NOT p"]),
+  "interval": ("AND", ["x > 5", "x < 3"]),
+  "integer": ("AND", ["x > 1", "x < 2"]),
+  "set": ("AND", ["x IN (1, 2)", "x IN (3, 4)"]),
+  "substitution": ("AND", ["x = 1", "x <> 1"]),
+  "cycle": ("AND", ["x < y", "y < x"]),
+  "term-substitution": ("AND", ["x % 2 = 0", "x % 2 = 1"]),
+  "linear-int": ("AND", ["x + y = 1", "x - y = 0"]),
+  "like-prefix": ("AND", ["s LIKE '1%'", "s LIKE '2%'"]),
+  "complement": ("AND", ["p", "NOT p"]),
   "implied": ("AND", ["x > 5", "x > 3"]),
   "valid": ("OR", ["x > 5", "x <= 5"]),
 }
@@ -401,6 +415,56 @@ def write_composed():
   print(len(out), "composed probes")
 
 
+CASE_SPLIT_INTRO = """-- Case-split probes for delphi. In each predicate every OR keeps two or more
+-- arms under the facts the rest of the predicate fixes, so no arm can be
+-- dropped or promoted, and deciding it takes a case split (Nieuwenhuis,
+-- Oliveras, and Tinelli 2006). The one-column probes are decidable by
+-- intersecting and uniting each column's ranges, which needs no search; the
+-- others relate two or more columns.
+-- The note gives each probe's coordinates:
+--
+--   verdict  what Z3 concludes about the whole predicate: unsat, valid,
+--            redundant (some leaf can become TRUE or FALSE), or sat
+--   columns  one, or several (the ORs relate two or more columns)
+--   theory   prop (opaque booleans), set (IN and NOT IN), interval (bounds
+--            against constants), or difference (comparisons between columns)
+--
+"""
+
+CASE_SPLIT = [
+  ("x IN (1, 2) AND x > 0", "one", "set"),
+  ("(x < 18 OR x > 65) AND x <> 30", "one", "interval"),
+  ("x IN (1, 2) AND x NOT IN (3, 4)", "one", "set"),
+  ("(x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x <> 2", "one", "set"),
+  ("(p OR q) AND (p OR NOT q) AND (NOT p OR q) AND (NOT p OR NOT q)", "several", "prop"),
+  ("(p AND q) OR (p AND NOT q) OR (NOT p AND q) OR (NOT p AND NOT q)", "several", "prop"),
+  ("(x > 5 OR y > 5) AND (x > 5 OR y <= 5) AND (x <= 5 OR y > 5) AND (x <= 5 OR y <= 5)", "several", "interval"),
+  ("(x > 5 AND y > 5) OR (x > 5 AND y <= 5) OR (x <= 5 AND y > 5) OR (x <= 5 AND y <= 5)", "several", "interval"),
+  ("x IN (1, 2) AND y IN (1, 2) AND z IN (1, 2) AND x < y AND y < z", "several", "difference"),
+  ("((x = 1 AND y = 1) OR (x = 2 AND y = 2)) AND x <> y", "several", "difference"),
+  ("x IN (1, 2) AND (x = 1 OR x = 2 OR y = 3)", "several", "set"),
+  ("(x < y OR x > y) AND x IN (1, 2) AND y IN (1, 2) AND (x = y OR x > 1)", "several", "difference"),
+]
+
+
+def write_case_split():
+  import translate
+  declared = translate.schema(HEADER)
+  out = []
+  for predicate, columns, theory in CASE_SPLIT:
+    v = verdict(predicate, declared)
+    note = "verdict=%s columns=%s theory=%s" % (v, columns, theory)
+    out.append("SELECT count(*) FROM t WHERE %s; -- assert %s # %s" % (
+      predicate, assertion(predicate, "empty" if v == "unsat" else ""), note))
+  header = HEADER.replace(PROBES_INTRO, CASE_SPLIT_INTRO)
+  open(os.path.join(HERE, "case-split.sql"), "w").write(header + "\n".join(out) + "\n")
+  for engine in ENGINES:
+    link = os.path.join(HERE, "case-split.sql." + engine)
+    if os.path.exists(os.path.join(HERE, "probes.sql." + engine)) and not os.path.lexists(link):
+      os.symlink("probes.sql." + engine, link)
+  print(len(out), "case-split probes")
+
+
 def verdict_of_seed(seed):
   return {"implied": "implied", "valid": "valid"}.get(seed, "unsat")
 
@@ -480,6 +544,8 @@ if __name__ == "__main__":
     write_probes()
   elif sys.argv[1:2] == ["composed"]:
     write_composed()
+  elif sys.argv[1:2] == ["case-split"]:
+    write_case_split()
   elif sys.argv[1:2] == ["scale"] and len(sys.argv) in (3, 4) and sys.argv[3:] in ([], ["deep"]):
     SHAPE = "deep" if sys.argv[3:] else SHAPE
     write_scale(sys.argv[2])

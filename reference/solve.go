@@ -1218,3 +1218,221 @@ func (r *Reference) addFact(b bound, start, x0, x1 int) {
 	}
 	r.bounds.push(b)
 }
+
+// Incremental bounds. While every literal on the trail bounds one variable
+// against a constant or asserts an opaque atom, the trail is consistent
+// exactly when each variable's integer range, less the points `<>`
+// excludes, is nonempty and no atom is both true and false. assume keeps
+// that state as literals join the trail and an undo log takes it back, so a
+// decision costs a check of the literals it adds, not of the whole trail.
+// A variable that is a function term or a function's argument takes part
+// in theory combination, so a literal on one goes to the full check.
+
+type undo struct {
+	what uint8
+	i    int32
+	v    int64
+	at   uint32
+}
+
+const (
+	undoLo uint8 = iota
+	undoHi
+	undoPos
+	undoNeg
+	undoPoints
+	undoSlot
+)
+
+// assume adds l to the incremental bounds. simple is false when l is not
+// a literal they decide, and empty reports that l left its variable with no
+// value, or its atom both true and false.
+func (r *Reference) assume(l lit) (empty, simple bool) {
+	switch {
+	case l.kind == kAtom && !r.special[l.term]:
+		own, other, what := r.fPos, r.fNeg, undoPos
+		if !l.pos {
+			own, other, what = r.fNeg, r.fPos, undoNeg
+		}
+		if own[l.term] != r.fe {
+			r.undos.push(undo{what: what, i: l.term, at: own[l.term]})
+			own[l.term] = r.fe
+		}
+		if other[l.term] == r.fe {
+			r.note(NoteComplementary)
+			return true, true
+		}
+		return false, true
+	case l.kind != kLin || l.pairs.n > 1:
+		return false, false
+	}
+	k, u := int64(0), int32(0)
+	if l.pairs.n == 1 {
+		p := r.pairs.buf[l.pairs.start]
+		k, u = p.k, p.v
+	}
+	if k == 0 {
+		return !evalOp(0, l.op, l.c), true
+	}
+	if r.special[u] {
+		return false, false
+	}
+	o, c, g := l.op, l.c, k
+	if g < 0 {
+		g = -g
+	}
+	// The normalization of normalizeTop, for one variable.
+	if c%g != 0 && (o == opEQ || o == opNE) {
+		r.note(NoteGCD)
+		return o == opEQ, true
+	}
+	switch o {
+	case opLT:
+		c, o = floorDiv(c-1, g), opLE
+	case opLE:
+		c = floorDiv(c, g)
+	case opGT:
+		c, o = -floorDiv(-c-1, g), opGE
+	case opGE:
+		c = -floorDiv(-c, g)
+	default:
+		c = floorDiv(c, g)
+	}
+	if k < 0 {
+		o, c = swap[o], -c
+	}
+	r.note(NoteBellmanFord)
+	if (o == opLE || o == opEQ) && (r.fHiAt[u] != r.fe || c < r.fHi[u]) {
+		r.undos.push(undo{what: undoHi, i: u, v: r.fHi[u], at: r.fHiAt[u]})
+		r.fHi[u], r.fHiAt[u] = c, r.fe
+	}
+	if (o == opGE || o == opEQ) && (r.fLoAt[u] != r.fe || c > r.fLo[u]) {
+		r.undos.push(undo{what: undoLo, i: u, v: r.fLo[u], at: r.fLoAt[u]})
+		r.fLo[u], r.fLoAt[u] = c, r.fe
+	}
+	if o == opNE {
+		s, found := r.point(u, c)
+		if !found {
+			r.htVar[s], r.htVal[s], r.htCnt[s], r.htAt[s] = u, c, 0, r.fe
+			n := int64(0)
+			if r.fPtsAt[u] == r.fe {
+				n = int64(r.fPts[u])
+			}
+			r.undos.push(undo{what: undoPoints, i: u, v: n, at: r.fPtsAt[u]})
+			r.fPts[u], r.fPtsAt[u] = int32(n+1), r.fe
+		}
+		r.htCnt[s]++
+		r.undos.push(undo{what: undoSlot, i: s})
+	}
+	return r.rangeEmpty(u), true
+}
+
+// point finds the slot of the excluded point c of u, or the empty slot
+// where it would go.
+func (r *Reference) point(u int32, c int64) (slot int32, found bool) {
+	h := uint64(c)*0x9E3779B97F4A7C15 ^ uint64(u)*0xC2B2AE3D27D4EB4F
+	h ^= h >> 29
+	mask := uint64(len(r.htAt) - 1)
+	for s := h & mask; ; s = (s + 1) & mask {
+		if r.htAt[s] != r.fe {
+			return int32(s), false
+		}
+		if r.htVar[s] == u && r.htVal[s] == c {
+			return int32(s), true
+		}
+	}
+}
+
+// rangeEmpty reports whether u has no value: its range is empty, or every
+// value in it is an excluded point. The points are counted only when there
+// are at least as many as values in the range.
+func (r *Reference) rangeEmpty(u int32) bool {
+	if r.fLoAt[u] != r.fe || r.fHiAt[u] != r.fe {
+		return false
+	}
+	lo, hi := r.fLo[u], r.fHi[u]
+	if lo > hi {
+		return true
+	}
+	pts := int64(0)
+	if r.fPtsAt[u] == r.fe {
+		pts = int64(r.fPts[u])
+	}
+	if hi-lo >= pts {
+		return false
+	}
+	r.note(NoteExcludedPoints)
+	for i := int64(0); i <= hi-lo; i++ {
+		r.step(1)
+		if _, found := r.point(u, lo+i); !found {
+			return false
+		}
+	}
+	return true
+}
+
+// undoTo takes the incremental bounds back to where the undo log stood at n.
+// The log is last in, first out, so an excluded point leaves its slot only
+// after every point that probed past the slot has left.
+func (r *Reference) undoTo(n int) {
+	for r.undos.n > n {
+		r.undos.n--
+		x := r.undos.buf[r.undos.n]
+		switch x.what {
+		case undoLo:
+			r.fLo[x.i], r.fLoAt[x.i] = x.v, x.at
+		case undoHi:
+			r.fHi[x.i], r.fHiAt[x.i] = x.v, x.at
+		case undoPos:
+			r.fPos[x.i] = x.at
+		case undoNeg:
+			r.fNeg[x.i] = x.at
+		case undoPoints:
+			r.fPts[x.i], r.fPtsAt[x.i] = int32(x.v), x.at
+		case undoSlot:
+			if r.htCnt[x.i]--; r.htCnt[x.i] == 0 {
+				r.htAt[x.i] = 0
+			}
+		}
+	}
+}
+
+// assumeRange adds lits[lo:hi] to the incremental bounds, listing in hard
+// the literals they cannot decide, and reports whether any left its
+// variable empty.
+func (r *Reference) assumeRange(lo, hi int) bool {
+	r.step(int64(hi - lo))
+	empty := false
+	for i := lo; i < hi; i++ {
+		e, simple := r.assume(r.lits.buf[i])
+		if !simple {
+			r.hard.push(int32(i))
+		}
+		empty = empty || e
+	}
+	return empty
+}
+
+// trailConsistent is the theory check of the whole trail. The incremental
+// bounds decide their literals, which assumeRange reported as empty, and
+// the full check decides the rest, which share no column with them.
+func (r *Reference) trailConsistent(empty bool) bool {
+	if r.noIncremental {
+		return r.consistent(0, r.lits.n)
+	}
+	if empty {
+		r.checks++
+		return false
+	}
+	if r.hard.n == r.hardFrom {
+		r.checks++
+		return true
+	}
+	top := r.lits.n
+	for _, i := range r.hard.buf[r.hardFrom:r.hard.n] {
+		r.lits.push(r.lits.buf[i])
+	}
+	ok := r.consistent(top, r.lits.n)
+	r.lits.n = top
+	return ok
+}

@@ -236,10 +236,12 @@ type openOr struct {
 	closed bool
 }
 
-// decision chose arm of ors[or]; lits and ors are where those stacks stood.
+// decision chose arm of ors[or]; lits, ors, undos, and hard are where
+// those stacks stood.
 type decision struct {
-	or, arm   int32
-	lits, ors int32
+	or, arm          int32
+	lits, ors, undos int32
+	hard             int32
 }
 
 // ngKey is a decided arm of an OR node; a nogood is a set of them that no
@@ -345,6 +347,7 @@ type Reference struct {
 	newEqs     stack[[2]int32]
 	allowed    stack[domain]
 	leaves     stack[Leaf]
+	undos      stack[undo]
 
 	setupNodes, setupRefs, setupPairs, setupInts int
 
@@ -376,6 +379,27 @@ type Reference struct {
 	ngAt            []uint32
 	ngFirst, ngLast []int32
 	inCore          []uint32 // per trail position
+	// Per OR node: the first arm no single-arm nogood rules out. Per arm
+	// slot: stamped when a nogood naming that arm alone rules it out.
+	armAt   []uint32
+	armFrom []int32
+	alone   []uint32
+
+	// Incremental bounds (see assume): per term, the range and the count of
+	// distinct excluded points, and an atom's truth; the excluded points
+	// themselves in an open-addressing table. Valid where stamped fe.
+	fe                       uint32
+	fLo, fHi                 []int64
+	fLoAt, fHiAt, fPos, fNeg []uint32
+	fPts                     []int32
+	fPtsAt                   []uint32
+	special                  []bool // per term: a function term or a function's argument
+	htVar                    []int32
+	htVal                    []int64
+	htCnt                    []int32
+	htAt                     []uint32
+	hard                     stack[int32] // positions in lits of the trail's literals the incremental bounds cannot decide
+	hardFrom                 int          // where this search's entries in hard start
 
 	fw      []int64 // MaxCombinedVariables squared
 	fwNodes [MaxCombinedVariables]int32
@@ -391,7 +415,7 @@ type Reference struct {
 	lookups       int64 // nogood lookups ever, for tests that bound uncounted work
 	quiet         bool  // normalize without noting the GCD test
 	// Tests turn the shortcuts off to compare against the full search.
-	noSiblings, noExcluded bool
+	noSiblings, noExcluded, noIncremental bool
 }
 
 // Budget is the work budget delphi gives the reference: the most
@@ -430,8 +454,10 @@ func New(budget int64) *Reference {
 	r.newEqs = newStack[[2]int32]("string fact list of "+commas(MaxTerms)+" facts", MaxTerms)
 	r.allowed = newStack[domain]("domain list of "+commas(MaxTerms)+" terms", MaxTerms)
 	r.leaves = newStack[Leaf]("leaf list of "+commas(b/8)+" leaves", b/8)
+	r.undos = newStack[undo]("bound undo log of "+commas(b/4)+" entries", b/4)
+	r.hard = newStack[int32]("undecided literal list of "+commas(b/8)+" literals", b/8)
 	for _, a := range []*[]uint32{&r.atomPos, &r.atomNeg, &r.strSeen, &r.slotSeen, &r.distSeen, &r.fwSeen, &r.numSeen, &r.fnSeen, &r.exSeen,
-		&r.pairedAt, &r.loAt, &r.hiAt, &r.decidedAt} {
+		&r.pairedAt, &r.loAt, &r.hiAt, &r.decidedAt, &r.fLoAt, &r.fHiAt, &r.fPos, &r.fNeg, &r.fPtsAt} {
 		*a = make([]uint32, MaxTerms)
 	}
 	r.loV, r.hiV = make([]int64, MaxTerms), make([]int64, MaxTerms)
@@ -441,6 +467,15 @@ func New(budget int64) *Reference {
 	perArm := len(r.refs.buf)
 	r.ngAt, r.ngFirst, r.ngLast = make([]uint32, perArm), make([]int32, perArm), make([]int32, perArm)
 	r.inCore = make([]uint32, len(r.trail.buf))
+	r.armAt, r.armFrom = make([]uint32, perNode), make([]int32, perNode)
+	r.alone = make([]uint32, perArm)
+	r.fLo, r.fHi, r.fPts = make([]int64, MaxTerms), make([]int64, MaxTerms), make([]int32, MaxTerms)
+	// At least twice the literals the stack holds, so a probe finds an empty slot.
+	slots := 1
+	for slots < 2*len(r.lits.buf) {
+		slots <<= 1
+	}
+	r.htVar, r.htVal, r.htCnt, r.htAt = make([]int32, slots), make([]int64, slots), make([]int32, slots), make([]uint32, slots)
 	r.strVal = make([]int32, MaxTerms)
 	r.slot = make([]int32, MaxTerms)
 	r.dist = make([]int64, MaxTerms)
@@ -473,7 +508,7 @@ func (s *stack[T]) peakBytes() int64 { return s.bytes(s.peak) }
 func (r *Reference) stacks() []sized {
 	return []sized{&r.nodes, &r.refs, &r.pairs, &r.ints, &r.lits, &r.bounds, &r.rows, &r.edges, &r.todo, &r.ors,
 		&r.trail, &r.ngKeys, &r.nogoods, &r.ngLinks, &r.explain, &r.sibs, &r.tights, &r.tightOf,
-		&r.ids, &r.shapes, &r.shapeHeads, &r.newEqs, &r.allowed, &r.leaves}
+		&r.ids, &r.shapes, &r.shapeHeads, &r.newEqs, &r.allowed, &r.leaves, &r.undos, &r.hard}
 }
 
 // Bytes is the arena's whole size: what a Reference holds whatever it runs.
@@ -483,13 +518,18 @@ func (r *Reference) Bytes() int64 {
 		n += s.capBytes()
 	}
 	for _, a := range [][]uint32{r.atomPos, r.atomNeg, r.strSeen, r.slotSeen, r.distSeen, r.fwSeen, r.numSeen, r.fnSeen, r.exSeen,
-		r.pairedAt, r.loAt, r.hiAt, r.decidedAt, r.chosenAt, r.ngAt, r.markAt, r.inCore} {
+		r.pairedAt, r.loAt, r.hiAt, r.decidedAt, r.chosenAt, r.ngAt, r.markAt, r.inCore,
+		r.armAt, r.alone, r.fLoAt, r.fHiAt, r.fPos, r.fNeg, r.fPtsAt, r.htAt} {
 		n += sliceBytes(a)
 	}
-	for _, a := range [][]int32{r.strVal, r.slot, r.fwIdx, r.exVal, r.chosenArm, r.chosenPos, r.ngFirst, r.ngLast} {
+	for _, a := range [][]int32{r.strVal, r.slot, r.fwIdx, r.exVal, r.chosenArm, r.chosenPos, r.ngFirst, r.ngLast,
+		r.armFrom, r.fPts, r.htVar, r.htCnt} {
 		n += sliceBytes(a)
 	}
-	return n + sliceBytes(r.dist) + sliceBytes(r.fw) + sliceBytes(r.loV) + sliceBytes(r.hiV)
+	for _, a := range [][]int64{r.dist, r.fw, r.loV, r.hiV, r.fLo, r.fHi, r.htVal} {
+		n += sliceBytes(a)
+	}
+	return n
 }
 
 func sliceBytes[T any](s []T) int64 {
@@ -620,6 +660,15 @@ func (r *Reference) Load(t *Tree) (err error) {
 	}
 	r.zero = id["0"]
 	r.isLower = make([]bool, len(r.names))
+	r.special = make([]bool, len(r.names))
+	for name, term := range t.Terms {
+		r.special[id[name]] = true
+		for _, a := range term.Args {
+			if a.Term != nil {
+				r.special[id[*a.Term]] = true
+			}
+		}
+	}
 	r.fn = make([]int32, len(r.names))
 	for i, n := range r.names {
 		r.isLower[i] = strings.HasPrefix(strings.ToUpper(n), "LOWER(")
@@ -758,6 +807,21 @@ func (r *Reference) Load(t *Tree) (err error) {
 	r.premises = span{start, int32(len(premises))}
 	r.nodes.push(node{kind: kAnd, text: -1})
 	r.trueNode = int32(r.nodes.n - 1)
+	// A column a literal the incremental bounds cannot decide mentions is
+	// special too, so each literal on the trail goes either to the
+	// incremental bounds or to the full check, and the two share no column.
+	for _, nd := range r.nodes.buf[:r.nodes.n] {
+		switch nd.kind {
+		case kLin:
+			if nd.pairs.n > 1 {
+				for _, q := range r.pairs.buf[nd.pairs.start:nd.pairs.end()] {
+					r.special[q.v] = true
+				}
+			}
+		case kEq, kLike, kIn:
+			r.special[nd.term] = true
+		}
+	}
 	r.setupNodes, r.setupRefs, r.setupPairs, r.setupInts = r.nodes.n, r.refs.n, r.pairs.n, r.ints.n
 	r.resetPeak()
 	return nil
@@ -800,6 +864,7 @@ func (r *Reference) reset() {
 	r.trail.n, r.ngKeys.n, r.nogoods.n, r.ngLinks.n, r.explain.n = 0, 0, 0, 0, 0
 	r.sibs.n, r.tights.n, r.tightOf.n = 0, 0, 0
 	r.ids.n, r.shapes.n, r.shapeHeads.n, r.newEqs.n, r.allowed.n, r.leaves.n = 0, 0, 0, 0, 0, 0
+	r.undos.n, r.hard.n = 0, 0
 	r.checks, r.steps, r.depth, r.nUsed, r.usedSet, r.skipped = 0, 0, 0, 0, 0, 0
 }
 
@@ -867,7 +932,8 @@ func (r *Reference) next() uint32 {
 	r.epoch++
 	if r.epoch == 0 {
 		for _, a := range [...][]uint32{r.atomPos, r.atomNeg, r.strSeen, r.slotSeen, r.distSeen, r.fwSeen, r.numSeen, r.fnSeen, r.exSeen,
-			r.pairedAt, r.loAt, r.hiAt, r.decidedAt, r.chosenAt, r.ngAt, r.markAt, r.inCore} {
+			r.pairedAt, r.loAt, r.hiAt, r.decidedAt, r.chosenAt, r.ngAt, r.markAt, r.inCore,
+			r.armAt, r.alone, r.fLoAt, r.fHiAt, r.fPos, r.fNeg, r.fPtsAt, r.htAt} {
 			clear(a)
 		}
 		r.epoch = 1
@@ -897,6 +963,9 @@ func (r *Reference) redundantLeaves(f int32, context ref) {
 		if nd.kind == kOr {
 			negate = 1
 		}
+		if !r.noIncremental && r.flatLeaves(nd.parts, negate, context) {
+			return
+		}
 		sibs, tights, tightOf, pairs := r.sibs.n, r.tights.n, r.tightOf.n, r.pairs.n
 		r.tightest(nd.parts, negate)
 		for i := nd.parts.start; i < nd.parts.end(); i++ {
@@ -904,6 +973,9 @@ func (r *Reference) redundantLeaves(f int32, context ref) {
 			g := int32(r.refs.buf[i] >> 1)
 			if tab := r.tightOf.buf[tightOf+int(k)]; !r.isGroup(g) && tab >= 0 && !r.noSiblings && r.impliedBy(g, tab, k) {
 				r.leaves.push(Leaf{Text: r.leafText(g), AsTrue: true})
+				continue
+			}
+			if r.isGroup(g) && !r.noIncremental && r.settledAlone(g) {
 				continue
 			}
 			nodes, refs := r.nodes.n, r.refs.n
@@ -927,6 +999,133 @@ func (r *Reference) redundantLeaves(f int32, context ref) {
 	case r.unsat(r.and2(context, mkref(f, false))):
 		r.leaves.push(Leaf{Text: r.leafText(f), AsTrue: false})
 	}
+}
+
+// flatLeaves decides the redundant leaves of a group whose parts are all
+// literals the incremental bounds decide, under a context that collects to
+// literals with no OR; those of them the bounds cannot decide share no
+// column with the rest and take one full check. Leaf i's critical constraint is the context and
+// every part but i, so leaveOneOut assumes the context once and each part
+// once per level of halving, rather than every sibling once per leaf. It
+// reports false, deciding nothing, when the group or context is not of
+// that form.
+func (r *Reference) flatLeaves(parts span, negate, context ref) bool {
+	for j := parts.start; j < parts.end(); j++ {
+		g := r.refs.buf[j]
+		if r.isGroup(int32(g>>1)) || !r.decidable(r.literal(g^negate)) {
+			return false
+		}
+	}
+	lits, ors, todo := r.lits.n, r.ors.n, r.todo.n
+	fe, undos := r.fe, r.undos.n
+	defer func() {
+		r.lits.n, r.ors.n, r.todo.n = lits, ors, todo
+		r.undoTo(undos)
+		r.fe = fe
+	}()
+	r.fe = r.next()
+	for i := r.premises.start; i < r.premises.end(); i++ {
+		r.todo.push(r.refs.buf[i])
+	}
+	r.todo.push(context)
+	r.collect(todo, -1)
+	if r.ors.n > ors {
+		return false
+	}
+	top := r.lits.n
+	for i := lits; i < top; i++ {
+		if !r.decidable(r.lits.buf[i]) {
+			r.lits.push(r.lits.buf[i])
+		}
+	}
+	empty := r.lits.n > top && !r.consistent(top, r.lits.n)
+	r.lits.n = top
+	r.step(int64(top - lits))
+	for i := lits; i < top; i++ {
+		e, _ := r.assume(r.lits.buf[i])
+		empty = empty || e
+	}
+	r.leaveOneOut(negate, parts.start, parts.end(), empty)
+	return true
+}
+
+// decidable reports whether the incremental bounds decide l.
+func (r *Reference) decidable(l lit) bool {
+	switch l.kind {
+	case kAtom:
+		return !r.special[l.term]
+	case kLin:
+		return l.pairs.n == 0 || l.pairs.n == 1 && !r.special[r.pairs.buf[l.pairs.start].v]
+	}
+	return false
+}
+
+// leaveOneOut decides each leaf in refs[lo:hi] with every other part of
+// its group assumed; empty reports that what is assumed already has no
+// value. A leaf is redundant as TRUE when its negation empties the bounds,
+// and as FALSE when the leaf does, as in redundantLeaves.
+func (r *Reference) leaveOneOut(negate ref, lo, hi int32, empty bool) {
+	if hi-lo == 1 {
+		g := int32(r.refs.buf[lo] >> 1)
+		r.checks++
+		if empty || r.emptiedBy(mkref(g, true)) {
+			r.leaves.push(Leaf{Text: r.leafText(g), AsTrue: true})
+			return
+		}
+		r.checks++
+		if r.emptiedBy(mkref(g, false)) {
+			r.leaves.push(Leaf{Text: r.leafText(g), AsTrue: false})
+		}
+		return
+	}
+	mid := lo + (hi-lo)/2
+	u := r.undos.n
+	r.leaveOneOut(negate, lo, mid, r.assumeParts(mid, hi, negate) || empty)
+	r.undoTo(u)
+	r.leaveOneOut(negate, mid, hi, r.assumeParts(lo, mid, negate) || empty)
+	r.undoTo(u)
+}
+
+func (r *Reference) assumeParts(lo, hi int32, negate ref) bool {
+	r.step(int64(hi - lo))
+	empty := false
+	for j := lo; j < hi; j++ {
+		e, _ := r.assume(r.literal(r.refs.buf[j] ^ negate))
+		empty = empty || e
+	}
+	return empty
+}
+
+// emptiedBy assumes f, reports whether that left no value, and takes it back.
+func (r *Reference) emptiedBy(f ref) bool {
+	r.step(1)
+	u := r.undos.n
+	e, _ := r.assume(r.literal(f))
+	r.undoTo(u)
+	return e
+}
+
+// settledAlone decides the leaves of g, a group whose parts are all
+// leaves, when g alone settles them: every leaf of an AND that the
+// premises make unsatisfiable is redundant as FALSE, and every leaf of an
+// OR they make valid is redundant as TRUE. A leaf's critical constraint
+// holds its group's other parts, so one check of the group stands for a
+// check of each leaf in any context, which saves building each context.
+func (r *Reference) settledAlone(g int32) bool {
+	nd := r.nodes.buf[g]
+	for j := nd.parts.start; j < nd.parts.end(); j++ {
+		if r.isGroup(int32(r.refs.buf[j] >> 1)) {
+			return false
+		}
+	}
+	asTrue := nd.kind == kOr
+	if !r.unsat(mkref(g, asTrue)) {
+		return false
+	}
+	for j := nd.parts.start; j < nd.parts.end(); j++ {
+		r.leaves.push(Leaf{Text: r.leafText(int32(r.refs.buf[j] >> 1)), AsTrue: asTrue})
+	}
+	return true
 }
 
 // isGroup reports whether f is an AND or OR the pass descends into: one
@@ -1080,63 +1279,49 @@ func (r *Reference) unsat(g ref) bool {
 }
 
 // DPLL(T) over the ORs (Nieuwenhuis, Oliveras, and Tinelli 2006): collect
-// the literals under ANDs onto a trail and check them, then decide the open
-// OR with the fewest arms left. A failed check is explained by the earlier
-// decisions it needs; they form a nogood that no later branch repeats, and
-// the search backjumps past the deepest of them (Prosser 1993;
-// Marques-Silva and Sakallah 1999). The todo stack above base holds g.
+// the literals under ANDs onto a trail and check them, then decide the
+// first open OR. A failed check is explained by the earlier decisions it
+// needs; they form a nogood that no later branch repeats, and the search
+// backjumps past the deepest of them (Prosser 1993; Marques-Silva and
+// Sakallah 1999). ORs are decided in the order collected, so the closed
+// ones are a prefix of the open-OR stack and a backjump reopens a suffix.
+// The todo stack above base holds g.
 func (r *Reference) satisfiable(base int) bool {
 	e := r.next()
 	lits, ors, trail, ngKeys, nogoods, ngLinks := r.lits.n, r.ors.n, r.trail.n, r.ngKeys.n, r.nogoods.n, r.ngLinks.n
+	fe, undos, hard, hardFrom := r.fe, r.undos.n, r.hard.n, r.hardFrom
 	defer func() {
 		r.lits.n, r.ors.n, r.trail.n, r.ngKeys.n, r.nogoods.n, r.ngLinks.n = lits, ors, trail, ngKeys, nogoods, ngLinks
+		r.undoTo(undos)
+		r.fe, r.hard.n, r.hardFrom = fe, hard, hardFrom
 	}()
+	r.fe, r.hardFrom = e, r.hard.n
 	r.collect(base, -1)
-	check := true
+	empty := r.assumeRange(lits, r.lits.n)
+	check, first := true, ors
 	for {
 		conflict := r.ngKeys.n
-		if check && !r.consistent(0, r.lits.n) {
+		if check && !r.trailConsistent(empty) {
 			r.explainConflict(e)
 		} else {
-			best, bestFree := -1, 0
-			for i := 0; i < r.ors.n; i++ {
-				o := &r.ors.buf[i]
-				if o.closed {
-					continue
-				}
-				r.step(int64(r.parts(o.f).n))
-				free := 0
-				for a := int32(0); a < r.parts(o.f).n; a++ {
-					if r.blocking(int32(o.f>>1), a, e) < 0 {
-						free++
-					}
-				}
-				if best < 0 || free < bestFree {
-					best, bestFree = i, free
-				}
-				if free == 0 {
-					break
-				}
-			}
-			if best < 0 {
+			if first == r.ors.n {
 				return true
 			}
-			o := &r.ors.buf[best]
+			o := &r.ors.buf[first]
 			node, p := int32(o.f>>1), r.parts(o.f)
-			if bestFree > 0 {
-				arm := int32(0)
-				for r.blocking(node, arm, e) >= 0 {
-					arm++
-				}
-				r.trail.push(decision{int32(best), arm, int32(r.lits.n), int32(r.ors.n)})
+			if arm := r.freeArm(node, p, e); arm >= 0 {
+				r.trail.push(decision{int32(first), arm, int32(r.lits.n), int32(r.ors.n), int32(r.undos.n), int32(r.hard.n)})
 				o.closed = true
+				first++
 				r.chosenAt[node], r.chosenArm[node], r.chosenPos[node] = e, arm, int32(r.trail.n-1)
-				b := r.todo.n
+				b, l0 := r.todo.n, r.lits.n
 				r.todo.push(r.refs.buf[p.start+arm] ^ (o.f & 1))
 				r.collect(b, int32(r.trail.n-1))
+				empty = r.assumeRange(l0, r.lits.n)
 				check = true
 				continue
 			}
+			r.step(int64(p.n))
 			m := r.next()
 			for a := int32(0); a < p.n; a++ {
 				ks := r.nogoods.buf[r.blocking(node, a, e)]
@@ -1159,18 +1344,42 @@ func (r *Reference) satisfiable(base int) bool {
 			r.trail.n--
 			d := r.trail.buf[r.trail.n]
 			r.lits.n, r.ors.n = int(d.lits), int(d.ors)
+			r.undoTo(int(d.undos))
+			r.hard.n = int(d.hard)
 			o := &r.ors.buf[d.or]
 			o.closed = false
+			first = int(d.or)
 			r.chosenAt[o.f>>1] = 0
 		}
 		check = false
 	}
 }
 
+// freeArm is the first arm of node, whose parts are p, that no nogood rules
+// out given the trail, or -1. Arms a nogood of their own rules out stay out
+// for the rest of the search, so the scan starts past them.
+func (r *Reference) freeArm(node int32, p span, e uint32) int32 {
+	if r.armAt[node] != e {
+		r.armAt[node], r.armFrom[node] = e, 0
+	}
+	for r.armFrom[node] < p.n && r.alone[p.start+r.armFrom[node]] == e {
+		r.step(1)
+		r.armFrom[node]++
+	}
+	for a := r.armFrom[node]; a < p.n; a++ {
+		r.step(1)
+		if r.alone[p.start+a] != e && r.blocking(node, a, e) < 0 {
+			return a
+		}
+	}
+	return -1
+}
+
 // collect moves what the todo stack holds above base onto the trail: the
 // literals under ANDs to the literal stack, and the ORs to the open ORs.
 func (r *Reference) collect(base int, parent int32) {
 	for r.todo.n > base {
+		r.step(1)
 		r.todo.n--
 		f := r.todo.buf[r.todo.n]
 		switch r.groupKind(f) {
@@ -1238,6 +1447,9 @@ func (r *Reference) learn(start int, e uint32) {
 	r.note(NoteLearning)
 	n := int32(r.nogoods.n)
 	r.nogoods.push(span{int32(start), int32(len(ks))})
+	if len(ks) == 1 {
+		r.alone[r.nodes.buf[ks[0].node].parts.start+ks[0].arm] = e
+	}
 	for _, k := range ks {
 		slot := r.nodes.buf[k.node].parts.start + k.arm
 		if r.ngAt[slot] != e {

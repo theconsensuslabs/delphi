@@ -9,6 +9,7 @@ optimally."""
 import json
 import os
 import sys
+import unicodedata
 
 from redundant import grades, load, predicate
 
@@ -50,6 +51,29 @@ def version(results, engine):
   return v.removeprefix("v").removesuffix("-MariaDB")
 
 
+def reference_grade(o, z):
+  """online's plan o against z3's plan z: optimal when it reaches z3's
+  verdict and finds at least as many redundant leaves, gave up when the
+  work budget or a cap stopped it."""
+  if any(l.startswith(("unknown", "stopped:", "note: theory combination skipped")) for l in o):
+    return "🛑 gave up"
+  leaves = lambda p: sum(l.startswith("redundant:") for l in p)
+  return "✅ optimal" if o[0] == z[0] and leaves(o) >= leaves(z) else "❌ missed"
+
+
+def width(cell):
+  """Columns cell takes in a fixed-width font: emoji count two."""
+  return sum(0 if unicodedata.category(c) == "Mn" or c == "\ufe0f" else
+             2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in cell)
+
+
+def aligned(rows):
+  """Markdown table rows, each a list of cells, padded so the columns line up."""
+  widths = [max(width(r[i]) for r in rows if r[i] != "---") for i in range(len(rows[0]))]
+  return ["|" + "|".join("-" * (w + 2) if c == "---" else " %s%s " % (c, " " * (w - width(c)))
+                         for c, w in zip(r, widths)) + "|" for r in rows]
+
+
 def mark(r, or_arm):
   """E empty plan, R zero rows read at run time (or, under OR id = 7, the
   work of a lookup), W wrong count, x rejected, n/a untranslatable."""
@@ -78,23 +102,26 @@ def main(results, probes_name="probes.sql"):
   engines = [e for e, _ in ENGINES]
   data = {e: load(results, e) for e in engines}
   online = load(results, "online")
+  z3 = load(results, "z3")
   nocheck = load(results, "online-nocheck")
   left = grades(results, engines, NO_PREMISE["check"])
-  score = {e: [0, 0] for e in engines}
+  score = {e: [0, 0] for e in engines + ["online"]}
   by_axis = {}
   names = []
   for e, name in ENGINES:
     words = name.split(" ", 1)
     names.append(" ".join([words[0], version(results, e)] + words[1:]))
-  print("| Probe | " + " | ".join(names) + " | Reference verdict | Redundant leaves |")
-  print("|---|" + "---|" * (len(ENGINES) + 2))
+  columns = len(ENGINES) + 4
+  rows = [["Probe"] + names + ["Reference verdict", "Redundant leaves", "Reference (online) against Z3"],
+          ["---"] * columns]
   for line in open(probes).read().split("\n---\n")[1].splitlines():
     if line.startswith("-- "):
-      print("| **%s** |" % line[3:] + " |" * (len(ENGINES) + 2))
+      rows.append(["**%s**" % line[3:]] + [""] * (columns - 1))
       continue
     q = line.split(";")[0]
     pred = predicate(q)
-    if pred in REDUNDANT or pred.startswith(REDUNDANT_PREFIXES):
+    # A probe added to the script after RESULTS was run has no row yet.
+    if pred in REDUNDANT or pred.startswith(REDUNDANT_PREFIXES) or q not in online:
       continue
     note = line.split("# ")[1] if "# " in line else ""
     axes = dict(kv.split("=") for kv in note.split())
@@ -163,18 +190,32 @@ def main(results, probes_name="probes.sql"):
             cell[1] += 1
             cell[0] += p.startswith("✅") or i.startswith("✅")
       cells.append(p if p == i else "%s plain, %s indexed" % (p.split()[0], i.split()[0]))
+    if ideal == "baseline":
+      ref = "➖ baseline"
+    else:
+      ref = reference_grade(o, z3[q]["default"]["plan"])
+      score["online"][1] += 1
+      score["online"][0] += ref.startswith("✅")
+      for axis in AXES:
+        if "seed" in axes:
+          cell = by_axis.setdefault((axis, axes[axis]), {}).setdefault("online", [0, 0])
+          cell[1] += 1
+          cell[0] += ref.startswith("✅")
+    leaves = sum(l.startswith("redundant:") for l in o)
     shown = pred if len(pred) < 60 else pred[:57] + "..."
-    print("| `%s` | %s | %s | %s |" % (shown, " | ".join(cells), o[0], len(o) - 1 if len(o) > 1 else "none"))
-  print("| **Optimal, of the probes judged** | " + " | ".join("%d of %d" % tuple(score[e]) for e in engines) + " | | |")
+    rows.append(["`%s`" % shown] + cells + [o[0], str(leaves) if leaves else "none", ref])
+  rows.append(["**Optimal, of the probes judged**"] + ["%d of %d" % tuple(score[e]) for e in engines] +
+              ["", "", "%d of %d" % tuple(score["online"])])
+  print("\n".join(aligned(rows)))
   if by_axis:
     print()
-    print("| Axis value | " + " | ".join(names) + " |")
-    print("|---|" + "---|" * len(ENGINES))
+    print("| Axis value | " + " | ".join(names) + " | Reference (online) |")
+    print("|---|" + "---|" * (len(ENGINES) + 1))
     for axis in AXES:
       for (a, value), cells in by_axis.items():
         if a == axis:
           print("| %s=%s | %s |" % (axis, value, " | ".join(
-            "%d of %d" % tuple(cells[e]) if e in cells else "none judged" for e in engines)))
+            "%d of %d" % tuple(cells[e]) if e in cells else "none judged" for e in engines + ["online"])))
 
 
 if __name__ == "__main__":

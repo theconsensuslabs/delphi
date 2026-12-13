@@ -24,57 +24,133 @@ scan, no filter, or a filter without that leaf. Every probe also asserts the
 right count, computed from how the rows are defined and not by any engine,
 so a simplification that changes the answer fails.
 
+The probes test query rewriting along seven axes. Each axis is a property
+of the predicate, and each one is there because a rewriter can handle one
+value of it and miss another, whatever technique the rewriter uses: rules
+that match patterns, per-column ranges, or a solver. An axis earns a place
+by changing some rewriter's result while the others stay fixed, and the
+table at the end of this section shows each one doing that.
 `probes/boolean-minimization/probes.sql` starts from `x > 5 AND x < 3` and
 changes one axis at a time. Each axis value names the paper that decides it,
-where one exists; the full entries are under References.
+where one exists, and References at the end gives the full entries.
 
-- **Verdict:** unsatisfiable, valid, an implied leaf, a smaller equivalent,
-  or satisfiable as a control (`x > 5 AND x > 3`). Implication between
-  comparisons is the problem Guo, Sun, and Weiss (1996) solve, and finding
-  every leaf the rest of a formula makes redundant is the simplification of
-  Dillig, Dillig, and Aiken (2010). `(p AND q) OR (NOT p AND r) OR (q AND r)`
-  drops `q AND r`, the consensus of the other two arms (Quine 1955).
-- **Theory:** what the atoms mean (`x < y AND y < x`).
-  - Opaque booleans (`p AND NOT p`): propositional satisfiability, the base
-    of DPLL(T) (Nieuwenhuis, Oliveras, and Tinelli 2006).
-  - One column against constants, alone or with `<>`, and differences
-    between columns: conjunctions of `x op c` and `x op y + c`, which
-    Rosenkrantz and Hunt (1980) decide in polynomial time without `<>` and
-    show `<>` makes hard. A contradiction among differences is a negative
-    cycle, which Bellman's (1958) shortest-path method finds.
-  - Integer tightening (`x > 1 AND x < 2`): unsatisfiable over the integers
-    only. Guo, Sun, and Weiss (1996) decide these comparisons efficiently
-    over the reals and treat the integer domain, where they are NP-hard in
-    general, separately.
-  - Functions as opaque terms (`x % 2 = 0 AND x % 2 = 1`): congruence
-    closure (Nelson and Oppen 1980).
-  - Linear arithmetic: Fourier-Motzkin elimination over the reals (Dantzig
-    and Eaves 1973) and the Omega test over the integers (Pugh 1992).
-  - Two theories together (`x = 3 AND x % 2 = 0`): the theories exchange
-    equalities, as in Nelson and Oppen (1979).
-  - Strings, LIKE, the range of `lower()`, and constants only. No paper
-    decides LIKE containment or what a function returns, and the reference
-    handles only a sound fragment of LIKE.
-- **Nulls:** NOT NULL columns, a nullable column, NULL literals, or
-  operators that are never unknown (`n > 5 OR n <= 5`). Guagliardo and
-  Libkin (2017) translate SQL's three-valued conditions into two-valued
-  logic, one formula for TRUE and one for FALSE, so the other theories
-  apply unchanged.
+**What the predicate says**
+
+- **Theory:** the mechanism a rewriter needs to combine the atoms. Each
+  value is a fragment of a logical theory that engines implement
+  separately, and each is there because some engine in the results has it without
+  the value beside it.
+  - Syntax: `ground` (no columns, so evaluating it decides it), `duplicate`
+    (the same atom twice), `complement` (`p AND NOT p`), and `reflexive`
+    (`n <> n`).
+  - `prop`: propositional reasoning over several atoms, such as absorption
+    and consensus.
+  - `substitution`: from `t = c`, put `c` in place of `t` in the other atoms
+    and fold (`x = 1 AND x <> 1`, `x = 3 AND x % 2 = 0`). MySQL and MariaDB
+    catch every probe of this kind on a plain table and none of the
+    `interval` ones.
+  - `column-equality`: `x = y` lets facts about one column apply to the other
+    (`x = y AND x % 2 = 0 AND y % 2 = 1`), which congruence closure decides
+    (Nelson and Oppen 1980).
+  - One column against constants: `interval` (a low and high bound per
+    column, `x > 5 AND x < 3`), `set` (intersecting IN lists), and
+    `integer` (`x > 1 AND x < 2`, unsatisfiable over the integers only).
+    Conjunctions of `x op c` and `x op y + c` are decided in polynomial time
+    without `<>`, and `<>` makes them hard (Rosenkrantz and Hunt 1980).
+    Guo, Sun, and Weiss (1996) decide these comparisons efficiently over the
+    reals and treat the integer domain separately. `set-distinct` adds `<>`
+    between columns over IN lists, which needs a case split.
+  - Differences between columns: `chain`, where a constant bound can be
+    pushed along `x > y` (`x > y AND y > 5 AND x < 3`), and `cycle`, where
+    no constant anchors the comparisons (`x < y AND y < z AND z < x`). A
+    cycle is a negative cycle, which Bellman's (1958) shortest-path method
+    finds.
+  - `linear` and `linear-int`: sums over several columns, by Fourier-Motzkin
+    elimination over the reals (Dantzig and Eaves 1973) and the Omega test
+    over the integers (Pugh 1992).
+  - Strings: `like-prefix` (`s LIKE '1%'` as a range on `s`) and
+    `like-contain` (substrings between patterns).
+  - `function`: what a function can return, such as `lower(s)` never
+    holding an uppercase letter. No paper decides LIKE containment or the
+    range of a function.
+
+  No probe yet needs congruence between two function terms
+  (`x = y AND x % 2 <> y % 2`) or theories exchanging equalities between
+  columns (Nelson and Oppen 1979). Every probe with a function term has a
+  constant beside it, so `substitution` decides it. `composed.sql` names
+  each seed by these values, with `term-substitution` for
+  `x % 2 = 0 AND x % 2 = 1`.
+- **Width:** how many atoms the conclusion needs together
+  (`x < y AND y < z AND z < x`). A rewriter that compares atoms two at a
+  time catches width 2 and misses width 3, where a closure such as a
+  shortest-path check catches both (Rosenkrantz and Hunt 1980).
+
+**Where it sits**
+
 - **Form:** the top-level AND, an OR arm, visible only after distributing,
   a case split, or inside CASE or COALESCE
-  (`(x > 5 AND x < 3) OR id = 7`). A contradiction below the top level is
-  found by searching the OR structure, as DPLL(T) does (Nieuwenhuis,
-  Oliveras, and Tinelli 2006), and an arm proved false is a leaf replaced by
-  FALSE (Dillig, Dillig, and Aiken 2010).
-- **Width:** how many atoms the contradiction needs together
-  (`x < y AND y < z AND z < x`): the length of the negative cycle a
-  shortest-path check has to find (Rosenkrantz and Hunt 1980; Bellman
-  1958).
+  (`(x > 5 AND x < 3) OR id = 7`). A rewriter that finds a contradiction
+  among top-level conjuncts has to look through the boolean structure to
+  find the same one anywhere else.
+
+**What is known besides the predicate**
+
+- **Nulls:** NOT NULL columns, a nullable column, NULL literals, or
+  operators that are never unknown (`n > 5 OR n <= 5`). A rewrite that is
+  sound in two-valued logic can be wrong in SQL's three-valued logic, so a
+  rewriter either models NULL or skips nullable columns. Guagliardo and
+  Libkin (2017) translate three-valued conditions into two-valued logic, one
+  formula for TRUE and one for FALSE.
 - **Premise:** none, NOT NULL, or a CHECK constraint (`x < 0` under
-  `CHECK (x >= 0)`). Using declared constraints to simplify a query is
-  semantic query optimization (King 1981; Chakravarthy, Grant, and Minker
-  1990).
-- **Atoms:** 2 to 128 atoms of one shape (`x > 1 AND ... AND x > 128`).
+  `CHECK (x >= 0)`). The fact that settles the predicate comes from the
+  schema, not the query, which is semantic query optimization (King 1981;
+  Chakravarthy, Grant, and Minker 1990).
+
+**What the rewrite produces**
+
+- **Verdict:** unsatisfiable (plan nothing), valid (drop the filter), an
+  implied leaf or a smaller equivalent (drop leaves), or satisfiable with
+  nothing to drop, as a control. The three outputs differ: a rewriter that
+  notices an empty range need not notice a full one, and one that proves
+  contradictions need not drop implied leaves. Implication between
+  comparisons is the problem Guo, Sun, and Weiss (1996) solve, and finding
+  every leaf the rest of a formula makes redundant is the simplification of
+  Dillig, Dillig, and Aiken (2010). `(p AND q) OR (NOT p AND r) OR
+  (q AND r)` drops `q AND r`, the consensus of the other two arms
+  (Quine 1955).
+
+**How big it is**
+
+- **Atoms:** 2 to 128 atoms of one shape (`x > 1 AND ... AND x > 128`), and
+  the larger shapes in the Scale section. A rewriter can be complete on
+  small predicates and stop, give up, or blow up on large ones, and that
+  holds for the reference, which works within a budget.
+
+One contradiction on one column, with the theory held fixed and one other
+axis changed at a time:
+
+| Probe | Axis changed | What changes |
+|---|---|---|
+| `x > 5 AND x < 3` | none | DuckDB, DataFusion, ClickHouse, Calcite, Hyper, CockroachDB, and Elasticsearch plan it empty, and so do MySQL, MariaDB, and MongoDB with the index on `x` |
+| `n > 5 AND n < 3` | nulls | ClickHouse and Hyper miss it, and MySQL, MariaDB, and MongoDB miss it even with an index |
+| `(x > 5 AND x < 3) OR id = 7` | form | DuckDB, DataFusion, Calcite, and Hyper scan every row |
+| `x >= 10 AND (x < 3 OR x < 7)` | form | ClickHouse misses it |
+| `x > 5 OR x <= 5` | verdict | only Calcite and Hyper drop it |
+| `x > 5 AND x > 3` | verdict | PostgreSQL with `constraint_exclusion` on, which plans the base contradiction empty, keeps the implied leaf |
+| `x < 0` under `CHECK (x >= 0)` | premise | CockroachDB, which plans the base contradiction empty, finds this one only at run time and only with the index |
+| `x > y AND y > 5 AND x < 3` | width and theory | DuckDB and ClickHouse plan it empty but miss `x < y AND y < x` |
+
+Two dimensions are not covered yet. The first is type: every probe runs
+over integer columns, booleans, and one text column, and type changes
+which rewrites are sound. `x > 1 AND x < 2` is empty only over the
+integers, `f > 5 OR f <= 5` is not valid when `f` can be NaN, and
+`s = 'a' AND s = 'A'` is satisfiable under a case-insensitive collation. A
+constant whose type differs from the column's also puts a cast in front of
+the comparison, which can stop a rewrite rule from matching. The second is
+scope: every probe filters one table, so none passes a bound across a join
+(`a.x = b.x AND a.x > 5 AND b.x < 3`), reaches into a subquery or HAVING,
+or plans a placeholder whose value is unknown. `research/probe-gaps.md`
+sketches how each could become an axis.
 
 A contradiction inside an OR sits beside `id = 7`, so the right count is 1
 and the best plan is one primary-key lookup.
@@ -90,27 +166,28 @@ pairwise covering array built greedily in the manner of AETG (Cohen,
 Dalal, Fredman, and Patton 1997), which takes 54 probes where the full
 product takes 880.
 
+`case-split.sql` asks whether an engine can decide a predicate whose ORs
+cannot be settled one at a time. In each of its 12 probes every OR keeps two
+or more arms under the facts the rest of the predicate fixes, so no arm can
+be dropped or promoted, and deciding it takes a case split. Four probes use
+one column, where uniting and intersecting the column's ranges decides them
+without a search. The others relate two or more columns, through opaque
+booleans, bounds, or comparisons between columns.
+
 `harvested.sql` takes predicates from the engines' own simplifier
 tests: 751 cases from Calcite, CockroachDB, DataFusion, DuckDB, and
 PostgreSQL, each noting the source file and line at the release delphi ran
 and what that engine's test expects.
 
-`generate.py` writes `probes.sql` and `composed.sql`, and
+`generate.py` writes `probes.sql`, `composed.sql`, and `case-split.sql`, and
 `generate.py scale` writes the large shapes in the Scale section.
 
 Two engines decide each probe without data, to show what is possible:
 
-- `online`, in the Go package `reference/`, runs the best known procedure
-  for each class that is cheap enough for a planner: DPLL(T) over the OR
-  structure (Nieuwenhuis, Oliveras, and Tinelli 2006), Bellman-Ford for
-  bounds and differences (Bellman 1958), the Omega test's GCD test (Pugh
-  1992) and Fourier-Motzkin elimination (Dantzig and Eaves 1973) for linear
-  arithmetic, congruence closure for function terms (Nelson and Oppen
-  1980), a sound fragment of LIKE containment, the two-valued translation
-  for NULL (Guagliardo and Libkin 2017), NOT NULL and CHECK as premises
-  (King 1981; Chakravarthy, Grant, and Minker 1990), and the redundancy
-  check of Dillig, Dillig, and Aiken (2010). Work is counted in theory
-  checks.
+- `online`, in the Go package `reference/`, runs DPLL(T) with theory
+  solvers for each class of atom the probes use, then searches for
+  redundant leaves. How the reference works, below the results, describes
+  it.
 - `z3` asks the Z3 SMT solver the same questions. It decides more classes
   but costs too much per query, so it marks what is decidable at all.
 
@@ -144,6 +221,16 @@ in "❌ plain, ✅ indexed".
 | ⛔ wrong count | the engine returned the wrong number of rows |
 | 🚫 rejected | the engine refused the query |
 | n/a | the probe tests a premise the engine's setup cannot declare (Calcite, Hyper, DataFusion, MongoDB, and Elasticsearch take no CHECK constraint, and the last two have no NOT NULL), or the engine's query language has no equivalent: no MongoDB filter keeps SQL's meaning of `x IN (1, NULL)` |
+
+The last three columns describe the reference. Reference verdict and
+Redundant leaves are what `online` concludes. The last column grades `online`
+against Z3: ✅ optimal when it reaches Z3's verdict and finds at least as
+many redundant leaves, ❌ missed when Z3 proves more, and 🛑 gave up when the
+work budget or a cap stopped `online` before it finished. Z3 counts a check
+that runs past 5 seconds as not proved, so Z3's answer is the most any
+procedure here proves, not a guarantee that nothing more is provable.
+`online` is optimal on every probe judged in both sets, and the budget
+stopped it on none.
 
 For a predicate with redundant leaves, the grade counts the column
 references left in the filter the engine prints, and compares that with the
@@ -181,78 +268,84 @@ python results/table.py results/2026-12-12
 python results/pgplan.py results/2026-12-12
 ```
 
-| Probe | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **Calibration: one row by primary key, the work a folded contradiction should cost.** | | | | | | | | | | | | | | | |
-| `id = 7` | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | ➖ baseline | satisfiable | none |
-| **Base: an unsatisfiable pair of bounds on one column.** | | | | | | | | | | | | | | | |
-| `x > 5 AND x < 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| **Verdict: what the simplifier should conclude.** | | | | | | | | | | | | | | | |
-| `x > 5 OR x <= 5` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | valid | none |
-| `x > 5 AND x > 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 1 |
-| `s LIKE '%123%' AND s LIKE '%12%'` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 1 |
-| `s LIKE '%12%' AND s LIKE '%12%'` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | 2 |
-| `s LIKE '%99%' OR s LIKE '%99%'` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | 2 |
-| `x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')` | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | satisfiable | 2 |
-| `x = 1 OR (x = 1 AND s LIKE '%99%')` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ plain, ✅ indexed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | 2 |
-| `(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | none |
-| `(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | none |
-| `(p AND q) OR (NOT p AND r) OR (q AND r)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 2 |
-| `x = 0 OR x = 6 OR x = 12 OR x = 18` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | none |
-| **Atom theory: what the atoms mean.** | | | | | | | | | | | | | | | |
-| `p AND NOT p` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `x IN (1, 2) AND x IN (3, 4)` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `x = 1 AND x <> 1` | ✅ optimal | 🟡 run time | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `x > 1 AND x < 2` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | 🟡 run time | unsatisfiable | none |
-| `x < y AND y < x` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `x <= y - 3 AND y <= x` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `x IN (0, 1) AND y IN (0, 1) AND z IN (0, 1) AND x <> y AN...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `x % 2 = 0 AND x % 2 = 1` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | unsatisfiable | none |
-| `s = '12' AND s = '13'` | ✅ optimal | 🟡 run time | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `lower(s) = 'ABC'` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `x + y > 10 AND x < 2 AND y < 2` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
-| `2 * x = 3` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
-| `x + y = 1 AND x - y = 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
-| `s LIKE '%123%' AND NOT s LIKE '%12%'` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
-| `s LIKE '1%' AND s LIKE '2%'` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `s = '12' AND s LIKE '%3%'` | ❌ missed | 🟡 run time | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| **Theory combination: the contradiction needs facts from two theories.** | | | | | | | | | | | | | | | |
-| `x = 3 AND x % 2 = 0` | ❌ missed | 🟡 run time | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `x = y AND x % 2 = 0 AND y % 2 = 1` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `s = '12' AND lower(s) = 'ab'` | ❌ missed | 🟡 run time | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | 🚫 rejected | unsatisfiable | none |
-| **Truth values: n is NULL on every tenth row; the other columns are NOT NULL.** | | | | | | | | | | | | | | | |
-| `n > 5 AND n < 3` | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `n > 5 OR n <= 5` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | none |
-| `NOT (n = 1) OR n = 1` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ⛔ wrong count | satisfiable | none |
-| `n IS NULL OR n IS NOT NULL` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | valid | none |
-| `n <> n` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | 🚫 rejected | unsatisfiable | none |
-| `n = 1 AND n IS NULL` | ❌ missed | 🟡 run time | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `x NOT IN (1, NULL)` | ❌ missed | ❌ missed | ✅ optimal | ⛔ wrong count | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | n/a | ❌ missed | ⛔ wrong count | unsatisfiable | none |
-| **Structure: how far the contradiction sits from the top-level AND.** | | | | | | | | | | | | | | | |
-| `(x > 5 AND x < 3) OR id = 7` | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `(x = 1 AND x = 2) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `(p AND NOT p) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `x >= 10 AND (x < 3 OR x < 7)` | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | unsatisfiable | none |
-| **Width: how many atoms the contradiction needs together.** | | | | | | | | | | | | | | | |
-| `x > y AND y > 5 AND x < 3` | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
-| `x > y AND y > z AND z > 5 AND x < 3` | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `x < y AND y < z AND z < x` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| **Premises: x is NOT NULL with CHECK (x >= 0), and s has CHECK (length(s) <= 5), where the engine accepts one.** | | | | | | | | | | | | | | | |
-| `x IS NULL` | ✅ optimal | 🟡 run time | ✅ optimal | 🟡 run time | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | n/a | ✅ optimal | n/a | unsatisfiable | none |
-| `x < 0` | ✅ optimal (statistics) | ❌ missed | n/a | ✅ optimal (statistics) | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | n/a | n/a | n/a | ❌ plain, 🟡 indexed | n/a | unsatisfiable | none |
-| `x < 0 OR id = 7` | ❌ missed | ❌ plain, ✅ indexed | n/a | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | n/a | n/a | n/a | ❌ plain, ✅ indexed | n/a | satisfiable | 1 |
-| `length(s) > 5` | ✅ optimal (statistics) | ❌ missed | n/a | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `x >= 0 AND id = 7` | ✅ optimal (statistics) | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ➖ not shown | ➖ not shown | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 1 |
-| **Ordinary filters: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.** | | | | | | | | | | | | | | | |
-| `x >= 0 AND y >= 1` | ✅ optimal (statistics) | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 1 |
-| `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | satisfiable | 24 |
-| `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | satisfiable | 120 |
-| **Scale: the same shapes with more atoms.** | | | | | | | | | | | | | | | |
-| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 7 |
-| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 31 |
-| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 127 |
-| **Optimal, of the probes judged** | 29 of 57 | 7 of 57 | 25 of 52 | 23 of 57 | 14 of 57 | 25 of 57 | 21 of 56 | 20 of 56 | 30 of 52 | 23 of 52 | 19 of 50 | 31 of 57 | 25 of 51 | | |
+| Probe                                                                                                           | DuckDB 2.0.1            | SQLite 3.55.0        | DataFusion 56.0.0 | ClickHouse 26.11.16.15  | PostgreSQL 19.0      | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0        | MariaDB 13.1.2       | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9        | CockroachDB 26.4.2   | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves | Reference (online) against Z3 |
+|-----------------------------------------------------------------------------------------------------------------|-------------------------|----------------------|-------------------|-------------------------|----------------------|----------------------------------------------|----------------------|----------------------|----------------|-----------------|----------------------|----------------------|---------------------|-------------------|------------------|-------------------------------|
+| **Calibration: one row by primary key, the work a folded contradiction should cost.**                           |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `id = 7`                                                                                                        | ➖ baseline             | ➖ baseline          | ➖ baseline       | ➖ baseline             | ➖ baseline          | ➖ baseline                                  | ➖ baseline          | ➖ baseline          | ➖ baseline    | ➖ baseline     | ➖ baseline          | ➖ baseline          | ➖ baseline         | satisfiable       | none             | ➖ baseline                   |
+| **Base: an unsatisfiable pair of bounds on one column.**                                                        |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x > 5 AND x < 3`                                                                                               | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ✅ optimal      | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, syntax: decided without knowing what the columns hold.**                                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `p AND NOT p`                                                                                                   | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ plain, 🟡 indexed | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, substitution: t = c put in place of t in the other atoms, then folded.**                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x = 1 AND x <> 1`                                                                                              | ✅ optimal              | 🟡 run time          | ✅ optimal        | ✅ optimal              | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `x % 2 = 0 AND x % 2 = 1`                                                                                       | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `s = '12' AND s = '13'`                                                                                         | ✅ optimal              | 🟡 run time          | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `s = '12' AND s LIKE '%3%'`                                                                                     | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `x = 3 AND x % 2 = 0`                                                                                           | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `s = '12' AND lower(s) = 'ab'`                                                                                  | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, column equality: x = y lets facts about one column apply to the other.**                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x = y AND x % 2 = 0 AND y % 2 = 1`                                                                             | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, one column against constants: IN lists and integers, beside the base probe's interval.**              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x IN (1, 2) AND x IN (3, 4)`                                                                                   | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `x > 1 AND x < 2`                                                                                               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed                         | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ plain, 🟡 indexed | ✅ optimal           | 🟡 run time         | unsatisfiable     | none             | ✅ optimal                    |
+| `x IN (0, 1) AND y IN (0, 1) AND z IN (0, 1) AND x <> y AN...`                                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, differences between columns, with no constant to anchor them.**                                       |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x < y AND y < x`                                                                                               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `x <= y - 3 AND y <= x`                                                                                         | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, linear arithmetic: sums over several columns.**                                                       |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x + y > 10 AND x < 2 AND y < 2`                                                                                | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `2 * x = 3`                                                                                                     | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `x + y = 1 AND x - y = 0`                                                                                       | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, strings: LIKE prefixes and substrings.**                                                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `s LIKE '1%' AND s LIKE '2%'`                                                                                   | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `s LIKE '%123%' AND NOT s LIKE '%12%'`                                                                          | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| **Theory, functions: what a function can return.**                                                              |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `lower(s) = 'ABC'`                                                                                              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| **Width: how many atoms the contradiction needs together.**                                                     |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x > y AND y > 5 AND x < 3`                                                                                     | ✅ optimal              | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `x > y AND y > z AND z > 5 AND x < 3`                                                                           | ✅ optimal              | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `x < y AND y < z AND z < x`                                                                                     | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| **Form: where the contradiction sits in the boolean structure.**                                                |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `(x > 5 AND x < 3) OR id = 7`                                                                                   | ❌ missed               | ❌ plain, ✅ indexed | ❌ missed         | ✅ optimal              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `(x = 1 AND x = 2) OR id = 7`                                                                                   | ❌ missed               | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `(p AND NOT p) OR id = 7`                                                                                       | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `x >= 10 AND (x < 3 OR x < 7)`                                                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ✅ optimal      | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `(x = 1 OR y = 1) AND (x = 1 OR y <> 1) AND x <> 1`                                                             | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ✅ optimal           | ❌ missed            | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| **Nulls: n is NULL on every tenth row, and the other columns are NOT NULL.**                                    |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `n > 5 AND n < 3`                                                                                               | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `n > 5 OR n <= 5`                                                                                               | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
+| `NOT (n = 1) OR n = 1`                                                                                          | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ⛔ wrong count      | satisfiable       | none             | ✅ optimal                    |
+| `n IS NULL OR n IS NOT NULL`                                                                                    | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ✅ optimal           | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
+| `n <> n`                                                                                                        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `n = 1 AND n IS NULL`                                                                                           | ❌ missed               | 🟡 run time          | ❌ missed         | ❌ missed               | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ❌ missed            | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `x NOT IN (1, NULL)`                                                                                            | ❌ missed               | ❌ missed            | ✅ optimal        | ⛔ wrong count          | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | n/a                  | ❌ missed            | ⛔ wrong count      | unsatisfiable     | none             | ✅ optimal                    |
+| **Premise: x is NOT NULL with CHECK (x >= 0), and s has CHECK (length(s) <= 5), where the engine accepts one.** |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x IS NULL`                                                                                                     | ✅ optimal              | 🟡 run time          | ✅ optimal        | 🟡 run time             | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | n/a                  | ✅ optimal           | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `x < 0`                                                                                                         | ✅ optimal (statistics) | ❌ missed            | n/a               | ✅ optimal (statistics) | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | n/a            | n/a             | n/a                  | ❌ plain, 🟡 indexed | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `x < 0 OR id = 7`                                                                                               | ❌ missed               | ❌ plain, ✅ indexed | n/a               | ❌ missed               | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | n/a            | n/a             | n/a                  | ❌ plain, ✅ indexed | n/a                 | satisfiable       | 1                | ✅ optimal                    |
+| `length(s) > 5`                                                                                                 | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed               | ❌ missed            | ✅ optimal                                   | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `x >= 0 AND id = 7`                                                                                             | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed               | ❌ missed            | ❌ missed                                    | ➖ not shown         | ➖ not shown         | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 1                | ✅ optimal                    |
+| **Verdict: what the rewrite should produce, beside the base probe's unsatisfiable.**                            |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x > 5 OR x <= 5`                                                                                               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
+| `x > 5 AND x > 3`                                                                                               | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 1                | ✅ optimal                    |
+| `s LIKE '%123%' AND s LIKE '%12%'`                                                                              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
+| `s LIKE '%12%' AND s LIKE '%12%'`                                                                               | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `s LIKE '%99%' OR s LIKE '%99%'`                                                                                | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `x = 1 OR s LIKE '%77%' OR (x = 1 AND s LIKE '%99%')`                                                           | ❌ missed               | ❌ missed            | ❌ missed         | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ✅ optimal           | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
+| `x = 1 OR (x = 1 AND s LIKE '%99%')`                                                                            | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ missed            | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `(x = 1 AND s LIKE '%00%') OR (x = 1 AND s LIKE '%10%')`                                                        | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
+| `(x = 1 AND s LIKE '%00%') OR (x = 2 AND s LIKE '%20%')`                                                        | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
+| `(p AND q) OR (NOT p AND r) OR (q AND r)`                                                                       | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
+| `x = 0 OR x = 6 OR x = 12 OR x = 18`                                                                            | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
+| **Controls: satisfiable ranges and exclusions over four columns, the predicates a planner sees every day.**     |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x >= 0 AND y >= 1`                                                                                             | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed               | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 1                | ✅ optimal                    |
+| `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 24               | ✅ optimal                    |
+| `x >= 0 AND y >= 1 AND z >= 2 AND w >= 3 AND x < 996 AND y...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 120              | ✅ optimal                    |
+| **Atoms: the same shapes with more atoms.**                                                                     |                         |                      |                   |                         |                      |                                              |                      |                      |                |                 |                      |                      |                     |                   |                  |                               |
+| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 7                | ✅ optimal                    |
+| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 31               | ✅ optimal                    |
+| `x > 1 AND x > 2 AND x > 3 AND x > 4 AND x > 5 AND x > 6 A...`                                                  | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 127              | ✅ optimal                    |
+| **Optimal, of the probes judged**                                                                               | 29 of 57                | 7 of 57              | 25 of 52          | 23 of 57                | 14 of 57             | 25 of 57                                     | 21 of 56             | 20 of 56             | 30 of 52       | 23 of 52        | 19 of 50             | 31 of 57             | 25 of 51            |                   |                  | 57 of 57                      |
 
 What the table shows:
 
@@ -333,92 +426,92 @@ PROBES=composed.sql DELPHI=./delphi results/run.sh results/2026-12-13/composed d
 python results/table.py results/2026-12-13/composed composed.sql
 ```
 
-| Probe | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `x > 5 AND x < 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `x > 1 AND x < 2` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | 🟡 run time | unsatisfiable | none |
-| `(x > 1 OR id = 7) AND (x < 2 OR id = 7)` | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `(x IN (1, 2) AND x IN (3, 4)) AND y >= 0` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4)))` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `NOT (NOT (x = 1) OR NOT (x <> 1))` | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `(n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7)` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 3 |
-| `(n < y AND y < n) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 2 |
-| `(x < y OR id = 7) AND (y < x OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 2 |
-| `(n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1))` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | unsatisfiable | none |
-| `(x + y = 1 AND x - y = 0) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | unsatisfiable | none |
-| `(x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 2 |
-| `(s LIKE '1%' AND s LIKE '2%') AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `(s LIKE '1%' AND s LIKE '2%') OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | satisfiable | 2 |
-| `NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%'))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | unsatisfiable | none |
-| `(s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | satisfiable | 2 |
-| `p AND (NOT p OR length(s) > 5)` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `(p AND NOT p) AND y >= 0` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `(p AND NOT p) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `(p OR id = 7) AND (NOT p OR id = 7)` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 2 |
-| `x > 5 AND x > 3` | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 1 |
-| `NOT (NOT (x > 5) OR NOT (x > 3))` | ✅ optimal | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ✅ optimal | ❌ missed | ❌ plain, ✅ indexed | ✅ optimal | satisfiable | 1 |
-| `n > 5 OR n <= 5` | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | satisfiable | none |
-| `(x > 5 OR x <= 5) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | valid | none |
-| `((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0` | ✅ optimal (statistics) | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `((w > 1) AND x = w AND x < 2) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR i...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | 🚫 rejected | satisfiable | 3 |
-| `(w = 1) AND x = w AND x <> 1` | ✅ optimal | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | 🚫 rejected | unsatisfiable | none |
-| `(w < y) AND x = w AND y < x` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `(w % 2 = 0) AND x = w AND x % 2 = 1` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) ...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 4 |
-| `NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5)` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `NOT (NOT (NOT (NOT (p))) OR NOT (NOT p))` | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ plain, 🟡 indexed | ✅ optimal | ✅ optimal | ✅ optimal | ✅ optimal | ❌ missed | ✅ optimal | ✅ optimal | ✅ optimal | unsatisfiable | none |
-| `((w > 5) AND x = w AND x > 3) OR id = 7` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 🚫 rejected | satisfiable | 1 |
-| `((x + 0) > 5 OR x <= 5) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | satisfiable | 2 |
-| `NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3))` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, 🟡 indexed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `(((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | satisfiable | 4 |
-| `((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `(((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0` | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ✅ optimal | 🚫 rejected | unsatisfiable | none |
-| `(((w + 0) < y) AND x = w AND y < x) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `(((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 3 |
-| `NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `(((w + 0) > 5) AND n = w OR id = 7) AND (n > 3 OR id = 7)` | ❌ missed | ✅ optimal | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 2 |
-| `NOT (NOT (NOT ((x + 0) <= 5)) AND NOT (x <= 5))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | valid | none |
-| `((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ missed | 🚫 rejected | satisfiable | 3 |
-| `NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2))` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4))...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed | ❌ missed | 🚫 rejected | ❌ plain, ✅ indexed | 🚫 rejected | satisfiable | 3 |
-| `((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ plain, ✅ indexed | 🚫 rejected | satisfiable | 3 |
-| `NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x ...` | ❌ missed | ❌ missed | n/a | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | n/a | n/a | n/a | ❌ missed | n/a | unsatisfiable | none |
-| `((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2...` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 3 |
-| `(NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | unsatisfiable | none |
-| `((NOT ((w + 0) <= 5)) AND x = w AND x > 3) AND y >= 0` | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | ❌ missed | 🚫 rejected | satisfiable | 1 |
-| **Optimal, of the probes judged** | 10 of 53 | 4 of 53 | 10 of 44 | 4 of 53 | 8 of 53 | 15 of 53 | 15 of 53 | 15 of 53 | 11 of 44 | 6 of 44 | 13 of 44 | 21 of 53 | 14 of 45 | | |
+| Probe                                                          | DuckDB 2.0.1            | SQLite 3.55.0        | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0      | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0        | MariaDB 13.1.2       | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9        | CockroachDB 26.4.2   | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves | Reference (online) against Z3 |
+|----------------------------------------------------------------|-------------------------|----------------------|-------------------|------------------------|----------------------|----------------------------------------------|----------------------|----------------------|----------------|-----------------|----------------------|----------------------|---------------------|-------------------|------------------|-------------------------------|
+| `x > 5 AND x < 3`                                              | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal             | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ✅ optimal      | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `(x > 5 OR id = 7) AND (x < 3 OR id = 7)`                      | ❌ missed               | ❌ plain, ✅ indexed | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `x > 1 AND x < 2`                                              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed                         | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ plain, 🟡 indexed | ✅ optimal           | 🟡 run time         | unsatisfiable     | none             | ✅ optimal                    |
+| `(x > 1 OR id = 7) AND (x < 2 OR id = 7)`                      | ❌ missed               | ❌ plain, ✅ indexed | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `(x IN (1, 2) AND x IN (3, 4)) AND y >= 0`                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `NOT (NOT (x IN (1, 2)) OR NOT (x IN (3, 4)))`                 | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `NOT (NOT (x = 1) OR NOT (x <> 1))`                            | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `(n = 1 OR id = 7) AND ((n <> 1 OR length(s) > 5) OR id = 7)`  | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 3                | ✅ optimal                    |
+| `(n < y AND y < n) OR id = 7`                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
+| `(x < y OR id = 7) AND (y < x OR id = 7)`                      | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
+| `(n % 2 = 0 AND (n % 2 = 1 OR length(s) > 5)) AND y >= 0`      | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `NOT (NOT (x % 2 = 0) OR NOT (x % 2 = 1))`                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ missed            | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `(x + y = 1 AND x - y = 0) AND y >= 0`                         | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `(x + y = 1 OR id = 7) AND (x - y = 0 OR id = 7)`              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
+| `(s LIKE '1%' AND s LIKE '2%') AND y >= 0`                     | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `(s LIKE '1%' AND s LIKE '2%') OR id = 7`                      | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `NOT (NOT (s LIKE '1%') OR NOT (s LIKE '2%'))`                 | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `(s LIKE '1%' OR id = 7) AND (s LIKE '2%' OR id = 7)`          | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `p AND (NOT p OR length(s) > 5)`                               | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `(p AND NOT p) AND y >= 0`                                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `(p AND NOT p) OR id = 7`                                      | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `(p OR id = 7) AND (NOT p OR id = 7)`                          | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 2                | ✅ optimal                    |
+| `x > 5 AND x > 3`                                              | ✅ optimal              | ❌ missed            | ✅ optimal        | ✅ optimal             | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 1                | ✅ optimal                    |
+| `NOT (NOT (x > 5) OR NOT (x > 3))`                             | ✅ optimal              | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ✅ indexed | ✅ optimal          | satisfiable       | 1                | ✅ optimal                    |
+| `n > 5 OR n <= 5`                                              | ✅ optimal              | ✅ optimal           | ✅ optimal        | ✅ optimal             | ✅ optimal           | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ✅ optimal      | ✅ optimal           | ✅ optimal           | ✅ optimal          | satisfiable       | none             | ✅ optimal                    |
+| `(x > 5 OR x <= 5) OR id = 7`                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
+| `((w > 5) AND n = w AND (n < 3 OR length(s) > 5)) AND y >= 0`  | ✅ optimal (statistics) | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `((w > 1) AND x = w AND x < 2) AND y >= 0`                     | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ plain, 🟡 indexed | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `((w IN (1, 2)) AND x = w OR id = 7) AND (x IN (3, 4) OR i...` | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
+| `(w = 1) AND x = w AND x <> 1`                                 | ✅ optimal              | ❌ missed            | ❌ missed         | ✅ optimal             | ❌ missed            | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `(w < y) AND x = w AND y < x`                                  | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `(w % 2 = 0) AND x = w AND x % 2 = 1`                          | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `((w + y = 1) AND n = w AND (n - y = 0 OR length(s) > 5)) ...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 4                | ✅ optimal                    |
+| `NOT (NOT s LIKE '1%') AND (s LIKE '2%' OR length(s) > 5)`     | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `NOT (NOT (NOT (NOT (p))) OR NOT (NOT p))`                     | ❌ missed               | ❌ missed            | ✅ optimal        | ❌ missed              | ❌ plain, 🟡 indexed | ✅ optimal                                   | ✅ optimal           | ✅ optimal           | ✅ optimal     | ❌ missed       | ✅ optimal           | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `((w > 5) AND x = w AND x > 3) OR id = 7`                      | n/a                     | n/a                  | n/a               | n/a                    | n/a                  | n/a                                          | n/a                  | n/a                  | n/a            | n/a             | n/a                  | n/a                  | 🚫 rejected         | satisfiable       | 1                | ✅ optimal                    |
+| `((x + 0) > 5 OR x <= 5) AND y >= 0`                           | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 2                | ✅ optimal                    |
+| `NOT (NOT (((w + 0) > 5) AND x = w) OR NOT (x < 3))`           | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ plain, 🟡 indexed | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `(((w + 0) > 1) AND x = w AND (x < 2 OR length(s) > 5)) OR...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | satisfiable       | 4                | ✅ optimal                    |
+| `((w + 0) IN (1, 2)) AND n = w AND (n IN (3, 4) OR length(...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `(((w + 0) = 1) AND x = w AND x <> 1) AND y >= 0`              | ✅ optimal              | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ✅ optimal           | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `(((w + 0) < y) AND x = w AND y < x) AND y >= 0`               | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `(((w + 0) % 2 = 0) AND x = w AND x % 2 = 1) OR id = 7`        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
+| `NOT (NOT (((w + 0) + y = 1) AND x = w) OR NOT (x - y = 0))`   | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `(((w + 0) > 5) AND n = w OR id = 7) AND (n > 3 OR id = 7)`    | ❌ missed               | ✅ optimal           | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
+| `NOT (NOT (NOT ((x + 0) <= 5)) AND NOT (x <= 5))`              | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
+| `((NOT ((w + 0) <= 5)) AND x = w AND x < 3) OR id = 7`         | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | ❌ plain, ✅ indexed | ❌ missed            | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
+| `NOT (NOT ((NOT ((w + 0) <= 1)) AND n = w) OR NOT (n < 2))`    | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `((NOT (NOT (w + 0) IN (1, 2))) AND x = w AND x IN (3, 4))...` | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ❌ missed      | ❌ missed       | 🚫 rejected          | ❌ plain, ✅ indexed | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
+| `((NOT ((w + 0) <> 1)) AND x = w AND x <> 1) OR id = 7`        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ plain, ✅ indexed | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
+| `NOT (NOT ((NOT ((w + 0) >= y)) AND x = w) OR NOT ((y < x ...` | ❌ missed               | ❌ missed            | n/a               | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | n/a            | n/a             | n/a                  | ❌ missed            | n/a                 | unsatisfiable     | none             | ✅ optimal                    |
+| `((NOT ((w + 0) % 2 <> 0)) AND x = w OR id = 7) AND (x % 2...` | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 3                | ✅ optimal                    |
+| `(NOT ((w + 0) + y <> 1)) AND x = w AND x - y = 0`             | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `((NOT ((w + 0) <= 5)) AND x = w AND x > 3) AND y >= 0`        | ❌ missed               | ❌ missed            | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 1                | ✅ optimal                    |
+| **Optimal, of the probes judged**                              | 10 of 53                | 4 of 53              | 10 of 44          | 4 of 53                | 8 of 53              | 15 of 53                                     | 15 of 53             | 15 of 53             | 11 of 44       | 6 of 44         | 13 of 44             | 21 of 53             | 14 of 45            |                   |                  | 54 of 54                      |
 
 Probes planned optimally, by value of each axis:
 
-| Axis value | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| seed=bounds | 3 of 5 | 1 of 5 | 1 of 4 | 1 of 5 | 2 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 1 of 4 | 1 of 4 | 3 of 4 | 2 of 5 | 2 of 4 |
-| seed=int-bounds | 0 of 5 | 1 of 5 | 0 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 0 of 4 | 0 of 4 | 1 of 4 | 2 of 5 | 1 of 4 |
-| seed=in | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 2 of 5 | 4 of 5 | 4 of 5 | 4 of 5 | 2 of 4 | 0 of 4 | 3 of 4 | 4 of 5 | 0 of 4 |
-| seed=bounds-ne | 3 of 5 | 0 of 5 | 1 of 4 | 1 of 5 | 0 of 5 | 2 of 5 | 2 of 5 | 2 of 5 | 1 of 4 | 1 of 4 | 1 of 4 | 4 of 5 | 1 of 4 |
-| seed=diff | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 |
-| seed=euf | 1 of 5 | 0 of 5 | 1 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 4 | 1 of 4 | 0 of 4 | 0 of 5 | 1 of 4 |
-| seed=lin-int | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 |
-| seed=like | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 5 | 2 of 4 |
-| seed=prop | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 1 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 2 of 4 | 0 of 4 | 4 of 4 | 4 of 5 | 4 of 4 |
-| seed=implied | 2 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 4 | 2 of 4 | 0 of 4 | 2 of 4 | 2 of 5 |
-| seed=valid | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 |
-| form=top | 5 of 11 | 1 of 11 | 3 of 8 | 4 of 11 | 1 of 11 | 3 of 11 | 3 of 11 | 3 of 11 | 3 of 8 | 3 of 8 | 2 of 8 | 5 of 11 | 3 of 8 |
-| form=distribute | 0 of 10 | 3 of 10 | 0 of 9 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 9 | 0 of 9 | 4 of 9 | 4 of 10 | 4 of 9 |
-| form=conjunct | 2 of 11 | 0 of 11 | 2 of 9 | 0 of 11 | 0 of 11 | 2 of 11 | 2 of 11 | 2 of 11 | 3 of 9 | 0 of 9 | 2 of 9 | 4 of 11 | 1 of 9 |
-| form=demorgan | 3 of 11 | 0 of 11 | 5 of 10 | 0 of 11 | 1 of 11 | 4 of 11 | 4 of 11 | 4 of 11 | 5 of 10 | 3 of 10 | 3 of 10 | 5 of 11 | 4 of 10 |
-| form=or-arm | 0 of 10 | 0 of 10 | 0 of 8 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 8 | 0 of 8 | 2 of 8 | 3 of 10 | 2 of 9 |
-| nulls=no | 8 of 44 | 2 of 44 | 9 of 40 | 3 of 44 | 7 of 44 | 14 of 44 | 14 of 44 | 14 of 44 | 10 of 40 | 5 of 40 | 12 of 40 | 20 of 44 | 13 of 41 |
-| nulls=yes | 2 of 9 | 2 of 9 | 1 of 4 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 9 | 1 of 4 |
-| premise=none | 9 of 44 | 4 of 44 | 10 of 44 | 4 of 44 | 8 of 44 | 15 of 44 | 15 of 44 | 15 of 44 | 11 of 44 | 6 of 44 | 13 of 44 | 21 of 44 | 14 of 45 |
-| premise=check | 1 of 9 | 0 of 9 | none judged | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | none judged | none judged | none judged | 0 of 9 | none judged |
-| depth=0 | 5 of 26 | 3 of 26 | 9 of 23 | 3 of 26 | 5 of 26 | 10 of 26 | 10 of 26 | 10 of 26 | 9 of 23 | 6 of 23 | 10 of 23 | 15 of 26 | 13 of 23 |
-| depth=1 | 3 of 10 | 0 of 10 | 1 of 7 | 1 of 10 | 1 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 2 of 7 | 0 of 7 | 2 of 7 | 3 of 10 | 1 of 8 |
-| depth=2 | 2 of 9 | 1 of 9 | 0 of 7 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 7 | 0 of 7 | 0 of 7 | 1 of 9 | 0 of 7 |
-| depth=3 | 0 of 8 | 0 of 8 | 0 of 7 | 0 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 0 of 7 | 0 of 7 | 1 of 7 | 2 of 8 | 0 of 7 |
+| Axis value | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0 | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0 | MariaDB 13.1.2 | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9 | CockroachDB 26.4.2 | Elasticsearch 9.6.0 | Reference (online) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| seed=interval | 3 of 5 | 1 of 5 | 1 of 4 | 1 of 5 | 2 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 1 of 4 | 1 of 4 | 3 of 4 | 2 of 5 | 2 of 4 | 5 of 5 |
+| seed=integer | 0 of 5 | 1 of 5 | 0 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 0 of 4 | 0 of 4 | 1 of 4 | 2 of 5 | 1 of 4 | 5 of 5 |
+| seed=set | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 2 of 5 | 4 of 5 | 4 of 5 | 4 of 5 | 2 of 4 | 0 of 4 | 3 of 4 | 4 of 5 | 0 of 4 | 5 of 5 |
+| seed=substitution | 3 of 5 | 0 of 5 | 1 of 4 | 1 of 5 | 0 of 5 | 2 of 5 | 2 of 5 | 2 of 5 | 1 of 4 | 1 of 4 | 1 of 4 | 4 of 5 | 1 of 4 | 5 of 5 |
+| seed=cycle | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 | 5 of 5 |
+| seed=term-substitution | 1 of 5 | 0 of 5 | 1 of 4 | 0 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 5 | 1 of 4 | 1 of 4 | 0 of 4 | 0 of 5 | 1 of 4 | 5 of 5 |
+| seed=linear-int | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 5 | 0 of 4 | 5 of 5 |
+| seed=like-prefix | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 5 | 2 of 4 | 5 of 5 |
+| seed=complement | 0 of 5 | 0 of 5 | 2 of 4 | 0 of 5 | 1 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 2 of 4 | 0 of 4 | 4 of 4 | 4 of 5 | 4 of 4 | 5 of 5 |
+| seed=implied | 2 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 0 of 4 | 2 of 4 | 2 of 4 | 0 of 4 | 2 of 4 | 2 of 5 | 5 of 5 |
+| seed=valid | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 2 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 4 | 4 of 4 |
+| form=top | 5 of 11 | 1 of 11 | 3 of 8 | 4 of 11 | 1 of 11 | 3 of 11 | 3 of 11 | 3 of 11 | 3 of 8 | 3 of 8 | 2 of 8 | 5 of 11 | 3 of 8 | 11 of 11 |
+| form=distribute | 0 of 10 | 3 of 10 | 0 of 9 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 9 | 0 of 9 | 4 of 9 | 4 of 10 | 4 of 9 | 10 of 10 |
+| form=conjunct | 2 of 11 | 0 of 11 | 2 of 9 | 0 of 11 | 0 of 11 | 2 of 11 | 2 of 11 | 2 of 11 | 3 of 9 | 0 of 9 | 2 of 9 | 4 of 11 | 1 of 9 | 11 of 11 |
+| form=demorgan | 3 of 11 | 0 of 11 | 5 of 10 | 0 of 11 | 1 of 11 | 4 of 11 | 4 of 11 | 4 of 11 | 5 of 10 | 3 of 10 | 3 of 10 | 5 of 11 | 4 of 10 | 11 of 11 |
+| form=or-arm | 0 of 10 | 0 of 10 | 0 of 8 | 0 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 0 of 8 | 0 of 8 | 2 of 8 | 3 of 10 | 2 of 9 | 11 of 11 |
+| nulls=no | 8 of 44 | 2 of 44 | 9 of 40 | 3 of 44 | 7 of 44 | 14 of 44 | 14 of 44 | 14 of 44 | 10 of 40 | 5 of 40 | 12 of 40 | 20 of 44 | 13 of 41 | 45 of 45 |
+| nulls=yes | 2 of 9 | 2 of 9 | 1 of 4 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 9 | 1 of 4 | 1 of 4 | 1 of 4 | 1 of 9 | 1 of 4 | 9 of 9 |
+| premise=none | 9 of 44 | 4 of 44 | 10 of 44 | 4 of 44 | 8 of 44 | 15 of 44 | 15 of 44 | 15 of 44 | 11 of 44 | 6 of 44 | 13 of 44 | 21 of 44 | 14 of 45 | 45 of 45 |
+| premise=check | 1 of 9 | 0 of 9 | none judged | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | none judged | none judged | none judged | 0 of 9 | none judged | 9 of 9 |
+| depth=0 | 5 of 26 | 3 of 26 | 9 of 23 | 3 of 26 | 5 of 26 | 10 of 26 | 10 of 26 | 10 of 26 | 9 of 23 | 6 of 23 | 10 of 23 | 15 of 26 | 13 of 23 | 26 of 26 |
+| depth=1 | 3 of 10 | 0 of 10 | 1 of 7 | 1 of 10 | 1 of 10 | 3 of 10 | 3 of 10 | 3 of 10 | 2 of 7 | 0 of 7 | 2 of 7 | 3 of 10 | 1 of 8 | 11 of 11 |
+| depth=2 | 2 of 9 | 1 of 9 | 0 of 7 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 9 | 0 of 7 | 0 of 7 | 0 of 7 | 1 of 9 | 0 of 7 | 9 of 9 |
+| depth=3 | 0 of 8 | 0 of 8 | 0 of 7 | 0 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 2 of 8 | 0 of 7 | 0 of 7 | 1 of 7 | 2 of 8 | 0 of 7 | 8 of 8 |
 
 What the composed probes show:
 
@@ -448,6 +541,142 @@ What the composed probes show:
   names a function's argument by the one variable or constant it equals,
   and `CompositionTest` in `python/test_reference.py` checks that `online`
   reaches Z3's verdict on every composed probe.
+
+### Case-split results
+
+No engine returned a wrong count on `case-split.sql`, and `online` and Z3
+agree on every verdict and redundant leaf.
+
+```
+PROBES=case-split.sql DELPHI=./delphi results/run.sh results/2026-12-13/case-split duckdb sqlite \
+  datafusion clickhouse postgres mysql mariadb calcite hyper mongodb cockroach elasticsearch \
+  online online-nocheck z3
+python results/table.py results/2026-12-13/case-split case-split.sql
+```
+
+| Probe                                                          | DuckDB 2.0.1 | SQLite 3.55.0 | DataFusion 56.0.0 | ClickHouse 26.11.16.15 | PostgreSQL 19.0      | PostgreSQL 19.0 with constraint_exclusion on | MySQL 26.10.0        | MariaDB 13.1.2       | Calcite 1.42.0 | Hyper 0.0.27579 | MongoDB 9.0.9        | CockroachDB 26.4.2   | Elasticsearch 9.6.0 | Reference verdict | Redundant leaves | Reference (online) against Z3 |
+|----------------------------------------------------------------|--------------|---------------|-------------------|------------------------|----------------------|----------------------------------------------|----------------------|----------------------|----------------|-----------------|----------------------|----------------------|---------------------|-------------------|------------------|-------------------------------|
+| `x IN (1, 2) AND x > 0`                                        | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ❌ plain, ✅ indexed | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
+| `(x < 18 OR x > 65) AND x <> 30`                               | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ✅ optimal     | ✅ optimal      | ❌ missed            | ❌ plain, ➖ indexed | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
+| `x IN (1, 2) AND x NOT IN (3, 4)`                              | ❌ missed    | ❌ missed     | ✅ optimal        | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ missed            | ❌ missed            | ✅ optimal     | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | satisfiable       | 1                | ✅ optimal                    |
+| `(x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x <> 2`             | ❌ missed    | ❌ missed     | ✅ optimal        | ❌ missed              | ❌ missed            | ✅ optimal                                   | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed | ✅ optimal     | ❌ missed       | ❌ plain, ✅ indexed | ✅ optimal           | ✅ optimal          | unsatisfiable     | none             | ✅ optimal                    |
+| `(p OR q) AND (p OR NOT q) AND (NOT p OR q) AND (NOT p OR ...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `(p AND q) OR (p AND NOT q) OR (NOT p AND q) OR (NOT p AND...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
+| `(x > 5 OR y > 5) AND (x > 5 OR y <= 5) AND (x <= 5 OR y >...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | unsatisfiable     | none             | ✅ optimal                    |
+| `(x > 5 AND y > 5) OR (x > 5 AND y <= 5) OR (x <= 5 AND y ...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | ❌ missed           | valid             | none             | ✅ optimal                    |
+| `x IN (1, 2) AND y IN (1, 2) AND z IN (1, 2) AND x < y AND...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `((x = 1 AND y = 1) OR (x = 2 AND y = 2)) AND x <> y`          | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | unsatisfiable     | none             | ✅ optimal                    |
+| `x IN (1, 2) AND (x = 1 OR x = 2 OR y = 3)`                    | ❌ missed    | ❌ missed     | ✅ optimal        | ❌ missed              | ❌ plain, ✅ indexed | ❌ plain, ✅ indexed                         | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ✅ optimal           | ❌ missed            | ✅ optimal          | satisfiable       | 3                | ✅ optimal                    |
+| `(x < y OR x > y) AND x IN (1, 2) AND y IN (1, 2) AND (x =...` | ❌ missed    | ❌ missed     | ❌ missed         | ❌ missed              | ❌ missed            | ❌ missed                                    | ❌ missed            | ❌ missed            | ❌ missed      | ❌ missed       | ❌ missed            | ❌ missed            | 🚫 rejected         | satisfiable       | 2                | ✅ optimal                    |
+| **Optimal, of the probes judged**                              | 0 of 12      | 0 of 12       | 3 of 12           | 0 of 12                | 2 of 12              | 3 of 12                                      | 1 of 12              | 1 of 12              | 4 of 12        | 1 of 12         | 3 of 12              | 2 of 12              | 2 of 12             |                   |                  | 12 of 12                      |
+
+What the case-split probes show:
+
+- No engine decides a predicate that needs a split across columns. Seven
+  probes need one, and the only optimal plan among them is MongoDB's on the
+  propositional contradiction, which it folds to `$alwaysFalse`. MongoDB
+  misses the same shape with `x > 5` and `x <= 5` in place of `p` and `q`,
+  and the always-true form, where its plan negates `q` with a `q != null`
+  guard.
+- One column is a different matter. Calcite, which keeps a range set per
+  term (`Sarg`), plans all four one-column probes optimally. CockroachDB
+  plans `(x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x <> 2` as empty values
+  with no index, and turns `x IN (1, 2) AND x > 0` into the index span
+  `[/1 - /2]` with one. DataFusion gets two of the four. Settling these needs
+  only the union and intersection of one column's ranges.
+- `x IN (1, 2) AND (x = 1 OR x = 2 OR y = 3)` spans two columns, but `x`
+  alone decides it: the IN list implies the OR. DataFusion, Elasticsearch,
+  and MongoDB drop the OR, and PostgreSQL does with an index on `x`.
+- Elasticsearch rejects the three probes that compare one column with
+  another ("Comparisons against fields are not (currently) supported").
+- The always-true probes keep their whole filter on every engine.
+
+### How the reference works
+
+`online` decides a predicate in three stages, and reads no data: it
+translates the predicate into literals, decides a verdict, and then, on a
+satisfiable predicate, searches for leaves it can drop. `z3`
+(`python/oracle.py`) asks the same questions of the same translation, which
+is how the last column of each results table grades `online`.
+
+**Translation.** `python/translate.py` parses the predicate with sqlglot
+into AND and OR groups over literals, in negation normal form. A literal is
+one of:
+
+- A linear comparison over the integers, `k1*v1 + ... + kn*vn op c`, which
+  covers a bound on one column, a difference between two columns, and wider
+  sums.
+- A string equality, a LIKE, or an IN list of integer constants.
+- An opaque atom, such as a boolean column or `x IS NULL`, which
+  contradicts only the same atom negated.
+
+A function term such as `x % 2` becomes a variable keyed by the term's text, with
+each argument named by the one variable or constant it equals, so equal
+terms share a variable (congruence closure, Nelson and Oppen 1980). For
+NULL, the translator writes one formula for "the predicate is TRUE" and
+another for "the predicate is FALSE" (Guagliardo and Libkin 2017). A
+comparison on a nullable column carries the guard `n IS NOT NULL`, and CASE
+and COALESCE become ORs of guarded arms. From the setup's CREATE TABLE
+statements, NOT NULL makes `c IS NULL` false and `CHECK (p)` says p is not
+FALSE. Both join every question as premises (King 1981; Chakravarthy,
+Grant, and Minker 1990).
+
+**Verdict.** The predicate is unsatisfiable when it contradicts the
+premises, so the best plan reads nothing, and valid when the predicate's
+negation does, so the best plan drops the filter. `online` asks both with
+DPLL(T) (Nieuwenhuis, Oliveras, and Tinelli 2006). The search puts the
+literals under ANDs onto a trail, checks them, and then picks an arm of the
+first open OR. When a check fails, QuickXplain (Junker 2004) finds the
+earlier decisions the failure needs. They become a nogood that no later
+branch repeats, and the search backjumps past the deepest of them (Prosser
+1993; Marques-Silva and Sakallah 1999).
+
+Each check runs the theories in this order:
+
+1. Opaque atoms: an atom and the same atom negated fail together.
+2. Strings: equalities, and a sound fragment of LIKE containment.
+3. Finite domains: the IN lists on a column are intersected, the values NOT
+   IN and the column's bounds exclude are removed, and each value left is
+   tried for the column with the fewest.
+4. Linear arithmetic. Each comparison is divided by the GCD of the
+   comparison's coefficients, and the constant is rounded, which is how `2 * x = 3` and
+   `x > 1 AND x < 2` fail (Pugh 1992). Differences go to Bellman-Ford,
+   which finds a negative cycle or else a solution (Bellman 1958; Cotton
+   and Maler 2006). A `<>` is checked against that solution and split into
+   `<` or `>` only when the solution breaks it. Wider sums go to the Omega
+   test's equality elimination and then the Fourier-Motzkin real shadow
+   (Pugh 1992; Dantzig and Eaves 1973), which can miss a contradiction over
+   the integers but never reports one that is not there.
+5. Theory combination: each theory reports which terms equal a constant or
+   each other, congruence and evaluation turn those into facts about
+   function terms, and the check runs again with the new facts (Nelson and
+   Oppen 1979).
+
+While the trail holds only bounds against constants and opaque atoms,
+`online` keeps each column's range as literals join and an undo log takes
+them back, so a decision costs a check of the literals it adds, not of the
+whole trail.
+
+**Redundant leaves.** A leaf's critical constraint is the leaf's AND
+siblings and the negations of the leaf's OR siblings, up to the root. A
+leaf can become TRUE when the critical constraint implies it, and FALSE
+when the critical constraint contradicts it (Dillig, Dillig, and Aiken
+2010). Each test is one more unsatisfiability question. A leaf that a
+sibling bound already implies is settled without building the constraint,
+and a flat group of bounds tests the group's leaves by halving instead of once per
+leaf.
+
+**Limits.** A call may examine at most 1,000,000 literals (`Budget` in
+`reference/reference.go`), counting every literal a check reads and every
+OR arm the search tries. A predicate may hold at most 65,536 distinct terms
+and atoms (`MaxTerms`), theory combination skips difference bounds over
+more than 256 variables (`MaxCombinedVariables`), and the search nests at
+most 8,192 deep. `online` sizes one arena from the budget when it starts
+and allocates nothing per call. When the budget or a cap stops the verdict,
+`online` prints `unknown` and names what stopped it. When one stops the
+leaf search, the verdict stands and the leaves found so far are kept. The
+results tables grade either case 🛑, and also a call that skipped theory
+combination.
 
 ## Scale
 
@@ -802,6 +1031,8 @@ constant propagation.
   Transactions on Software Engineering* 23(7):437-444, 1997.
 - George B. Dantzig and B. Curtis Eaves. Fourier-Motzkin elimination and
   its dual. *Journal of Combinatorial Theory, Series A* 14(3):288-297, 1973.
+- Scott Cotton and Oded Maler. Fast and flexible difference constraint
+  propagation for DPLL(T). *SAT 2006*, LNCS 4121:170-183.
 - Isil Dillig, Thomas Dillig, and Alex Aiken. Small formulas for large
   programs: on-line constraint simplification in scalable static analysis.
   *SAS 2010*, LNCS 6337:236-252.
@@ -810,8 +1041,13 @@ constant propagation.
 - Sha Guo, Wei Sun, and Mark A. Weiss. Solving satisfiability and
   implication problems in database systems. *ACM Transactions on Database
   Systems* 21(2):270-293, 1996.
+- Ulrich Junker. QUICKXPLAIN: preferred explanations and relaxations for
+  over-constrained problems. *AAAI 2004*, 167-172.
 - Jonathan J. King. QUIST: a system for semantic query optimization in
   relational databases. *VLDB 1981*, 510-517.
+- João P. Marques-Silva and Karem A. Sakallah. GRASP: a search algorithm
+  for propositional satisfiability. *IEEE Transactions on Computers*
+  48(5):506-521, 1999.
 - Greg Nelson and Derek C. Oppen. Simplification by cooperating decision
   procedures. *ACM Transactions on Programming Languages and Systems*
   1(2):245-257, 1979.
@@ -820,6 +1056,8 @@ constant propagation.
 - Robert Nieuwenhuis, Albert Oliveras, and Cesare Tinelli. Solving SAT and
   SAT modulo theories: from an abstract Davis-Putnam-Logemann-Loveland
   procedure to DPLL(T). *Journal of the ACM* 53(6):937-977, 2006.
+- Patrick Prosser. Hybrid algorithms for the constraint satisfaction
+  problem. *Computational Intelligence* 9(3), 1993.
 - William Pugh. The Omega test: a fast and practical integer programming
   algorithm for dependence analysis. *Communications of the ACM*
   35(8):102-114, 1992.

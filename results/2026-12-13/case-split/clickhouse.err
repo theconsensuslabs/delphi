@@ -1,0 +1,25 @@
+query 1 of 12, plain, started_us 1797192248261498
+query 2 of 12, plain, started_us 1797192248880969
+query 3 of 12, plain, started_us 1797192249471561
+query 4 of 12, plain, started_us 1797192250074560
+query 5 of 12, plain, started_us 1797192250675447
+query 6 of 12, plain, started_us 1797192251375764
+query 7 of 12, plain, started_us 1797192251976618
+query 8 of 12, plain, started_us 1797192252577742
+query 9 of 12, plain, started_us 1797192253195960
+query 10 of 12, plain, started_us 1797192253791849
+query 11 of 12, plain, started_us 1797192254404576
+query 12 of 12, plain, started_us 1797192255017094
+query 1 of 12, indexed, started_us 1797192256133118
+query 2 of 12, indexed, started_us 1797192256730999
+query 3 of 12, indexed, started_us 1797192257331207
+query 4 of 12, indexed, started_us 1797192257932114
+query 5 of 12, indexed, started_us 1797192258534135
+query 6 of 12, indexed, started_us 1797192259121430
+query 7 of 12, indexed, started_us 1797192259729187
+query 8 of 12, indexed, started_us 1797192260341695
+query 9 of 12, indexed, started_us 1797192260946584
+query 10 of 12, indexed, started_us 1797192261543335
+query 11 of 12, indexed, started_us 1797192262137459
+query 12 of 12, indexed, started_us 1797192262760933
+memcap: peak 10MB of 3000MB
