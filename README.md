@@ -411,16 +411,26 @@ two that distribute an OR run at 2 to 24 ORs), five times each, with a
 16,384, and 65,536 terms, three times each, with a 30-second limit:
 `x <> k` (ne-chain), `x > k` (gt-chain), `x = k` ORed (or-eq), `id = k` ORed
 (or-pk), and `(x = k AND y = k)` ORed (or-and). A shape stops growing on an
-engine at the first size that fails. Each run had a 3,000 MB memory cap,
-checked once a second, so an engine growing fast can pass it before the
-kill. Times are the median of the repeats for explain and execution
+engine at the first size that fails. Each run went through
+`results/memcap.sh 3000`, which kills the run once its processes pass
+3,000 MB, checking once a second, so an engine growing fast can pass the
+cap before the kill. Times are the median of the repeats for explain and execution
 together; memory is the peak of the engine's processes, sampled every 100 ms.
 Times come from one laptop with other work running and are preliminary; the
 memory figures and the failures are not.
 
 `results/scale.sh` runs both sets, `results/scale.py summarize` reduces the
 runs to `results/2026-12-12/scale.json`, and `results/scale.py table` prints
-this table from it. Large shapes on a plain table:
+this table from it:
+
+```
+WRAP="results/memcap.sh 3000" DELPHI=./delphi results/scale.sh OUT duckdb sqlite \
+  datafusion clickhouse postgres mysql mariadb calcite hyper mongodb cockroach elasticsearch
+python results/scale.py summarize OUT > results/2026-12-12/scale.json
+python results/scale.py table results/2026-12-12/scale.json
+```
+
+Large shapes on a plain table:
 
 | Engine | Shape | 1,024 terms | 4,096 terms | 16,384 terms | 65,536 terms |
 |---|---|---|---|---|---|
@@ -495,9 +505,7 @@ What the large shapes show:
   runs or-eq at 65,536 terms in 360 ms), and grow 7x and 4.3x on or-and
   from 16,384 to 65,536.
 - DuckDB 2.0.1's memory grows without bound on `x <> k`: 513 MB at 1,024
-  terms, and past 6,000 MB at 4,096 before the cap killed it. On an earlier
-  run with the terms in a left-deep chain, DuckDB 1.5.2 ran 4,096 terms in
-  512 ms and 56 MB, and 2.0.1 grew the same way it does here. The scale family `valid`
+  terms, and past 6,000 MB at 4,096 before the cap killed it. The scale family `valid`
   (`x > k OR x <= k` pairs) shows the same growth on 2.0.1, from 48 MB at 16
   pairs to 1,356 MB at 1,024.
 - ClickHouse passed the cap on `x <> k` at 4,096 terms, and refuses every
@@ -522,8 +530,8 @@ What the large shapes show:
   arms and as a scan of the table at 16,384.
 - MySQL's missing cells are a delphi failure, not MySQL's: past 4,096
   terms the optimizer trace delphi reads passes MySQL's default 1 MB and
-  comes back cut short. Raising `optimizer_trace_max_mem_size` changed
-  MySQL's plan on 4 indexed probes, so delphi leaves it at the default.
+  comes back cut short. delphi leaves `optimizer_trace_max_mem_size` at
+  the default.
 
 ### Left-deep predicates
 

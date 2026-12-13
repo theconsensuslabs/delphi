@@ -9,7 +9,7 @@ predicate is TRUE. evaluate.py counts those rows in SQL's three-valued logic.
 
 The engines run through delphi itself, built from this tree, so online is
 checked on the trees translate.py hands it. Run from this directory
-with the delphi venv's Python, under the two-minute cap:
+with the delphi venv's Python; the suite finishes well within two minutes:
 
   timeout 120 ~/.cache/delphi/venv/bin/python -m unittest test_reference
 """
