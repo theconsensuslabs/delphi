@@ -282,10 +282,13 @@ func sameLeaves(full, fast []Leaf) bool {
 }
 
 // randomPredicate builds a predicate of one-column bounds, a two-column
-// difference, and opaque atoms, nested up to depth.
+// difference, opaque atoms, and the constants TRUE and FALSE (an AND and an
+// OR with no parts, as translate.py writes them), nested up to depth.
 func randomPredicate(rng *rand.Rand, depth int) *JNode {
 	if depth == 0 || rng.IntN(3) == 0 {
-		switch rng.IntN(6) {
+		switch rng.IntN(7) {
+		case 6:
+			return group([]string{"and", "or"}[rng.IntN(2)])
 		case 0:
 			a := []string{"p", "q"}[rng.IntN(2)]
 			if rng.IntN(2) == 0 {

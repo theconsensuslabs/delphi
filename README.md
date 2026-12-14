@@ -1304,11 +1304,23 @@ OR arm the search tries. A predicate may hold at most 65,536 distinct terms
 and atoms (`MaxTerms`), theory combination skips difference bounds over
 more than 256 variables (`MaxCombinedVariables`), and the search nests at
 most 8,192 deep. `online` sizes one arena from the budget when it starts
-and allocates nothing per call. When the budget or a cap stops the verdict,
-`online` prints `unknown` and names what stopped it. When one stops the
-leaf search, the verdict stands and the leaves found so far are kept. The
-results tables grade either case 🛑, and also a call that skipped theory
-combination.
+and allocates nothing per call.
+
+When the budget or a cap stops the search, `online` asks the same
+questions again without case splits, under a separate budget. That
+pass is the procedure of classical rewriting (`python/classical_rewrite.py`):
+it drops each OR arm that contradicts what the rest of the predicate
+asserts, closes an OR with an arm the rest implies, and puts an OR left
+with one arm on the trail as if it were a literal. Where it would have to
+split, it gives up on that question. The pass's work grows polynomially with the
+predicate, so it can answer where the search's case splits ran out. The
+answer keeps that pass's verdict when the search reached none, and that
+pass's redundant leaves when they outnumber the ones the search found
+before it stopped. A search that finishes proves everything the pass
+without splits proves, so the pass runs only when the search stops. With
+no verdict from either, `online` prints `unknown`, any leaves kept, and
+what stopped the search. The results tables grade a stopped search 🛑,
+and also a call that skipped theory combination.
 
 ## Scale
 

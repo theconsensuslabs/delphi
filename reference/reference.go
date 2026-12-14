@@ -72,11 +72,12 @@ type Result struct {
 	Steps   int64  // literals and OR arms examined, the unit of the budget
 	Budget  int64  // the work budget the call ran under
 	// DecideChecks and DecideSteps are the part of Checks and Steps spent
-	// deciding the verdict, before the redundant-leaf search.
+	// deciding the verdict, in each pass, before the pass's redundant-leaf search.
 	DecideChecks, DecideSteps int64
 	Redundant                 []Leaf
-	// Stopped is set when the budget or a cap ended the redundancy search
-	// after the predicate was found satisfiable.
+	// Stopped is set when the budget or a cap ended the redundancy search,
+	// or ended the search on a predicate neither pass found unsatisfiable or
+	// valid, so the leaves can be incomplete.
 	Stopped bool
 	// Cap names the cap that ended the call, or is empty when the work
 	// budget did or nothing did.
@@ -407,15 +408,21 @@ type Reference struct {
 	fwAt    uint32
 
 	checks, steps int64
+	limit         int64 // the step count at which the current pass stops
 	depth         int
-	used          [noteCount]Note
-	nUsed         int
-	usedSet       uint32
-	skipped       int64
-	lookups       int64 // nogood lookups ever, for tests that bound uncounted work
-	quiet         bool  // normalize without noting the GCD test
+	// noSplit runs the search without case splits, the pass that follows a
+	// stopped search; gaveUp records that it met an OR it could only split.
+	noSplit, gaveUp bool
+	used            [noteCount]Note
+	nUsed           int
+	usedSet         uint32
+	skipped         int64
+	lookups         int64 // nogood lookups ever, for tests that bound uncounted work
+	quiet           bool  // normalize without noting the GCD test
 	// Tests turn the shortcuts off to compare against the full search.
 	noSiblings, noExcluded, noIncremental bool
+	// Tests run one pass alone: the search with case splits, or the pass without.
+	noRewrite, rewriteOnly bool
 }
 
 // Budget is the work budget delphi gives the reference: the most
@@ -839,18 +846,72 @@ func (r *Reference) Online() Result { return r.run(true) }
 //noalloc:root
 func (r *Reference) Decide() Result { return r.run(false) }
 
+// run decides the predicate with the search. When the budget or a cap stops
+// it, a second pass under a separate budget runs the search without case
+// splits, as classical rewriting does: it drops the arms of an OR that
+// contradict what the rest asserts, and an OR left with one arm asserts that
+// arm. The answer keeps the second pass's verdict where the search reached
+// none, and the second pass's redundant leaves where they outnumber the ones
+// the search found before it stopped.
 func (r *Reference) run(leaves bool) Result {
 	r.reset()
 	res := Result{Verdict: Unknown, Budget: r.budget}
-	stopped, capName := r.decide(&res)
-	res.DecideChecks, res.DecideSteps = r.checks, r.steps
+	r.noSplit = r.rewriteOnly
+	halted := r.pass(&res, leaves)
+	if !halted || r.rewriteOnly || r.noRewrite {
+		r.noSplit = false
+		return r.finish(res)
+	}
+	kept := r.leaves.n
+	rewrite := Result{Verdict: Unknown, DecideChecks: res.DecideChecks, DecideSteps: res.DecideSteps}
+	r.noSplit = true
+	r.pass(&rewrite, leaves)
+	r.noSplit = false
+	if res.Verdict == Unknown {
+		res.Verdict = rewrite.Verdict
+	}
+	if r.leaves.n-kept > kept {
+		r.dropLeaves(kept)
+	} else {
+		r.leaves.n = kept
+	}
+	res.DecideChecks, res.DecideSteps = rewrite.DecideChecks, rewrite.DecideSteps
+	res.Stopped = res.Verdict != Unsatisfiable && res.Verdict != Valid
+	return r.finish(res)
+}
+
+// pass runs one pass into res: the verdict, then, unless it is unsatisfiable
+// or valid, the redundant leaves. A pass without case splits that gave up
+// on an OR has not shown the predicate satisfiable, so the pass's verdict
+// is Unknown, but the leaves it proves redundant are. halted reports that the
+// budget or a cap stopped the pass.
+func (r *Reference) pass(res *Result, leaves bool) (halted bool) {
+	r.limit, r.gaveUp = r.steps+r.budget, false
+	checks, steps := r.checks, r.steps
+	stopped, capName := r.decide(res)
+	res.DecideChecks, res.DecideSteps = res.DecideChecks+r.checks-checks, res.DecideSteps+r.steps-steps
 	if stopped {
-		res.Cap = capName
-	} else if leaves && res.Verdict == Satisfiable {
+		res.Verdict, res.Cap = Unknown, capName
+		return true
+	}
+	if r.noSplit && r.gaveUp && res.Verdict == Satisfiable {
+		res.Verdict = Unknown
+	}
+	if leaves && (res.Verdict == Satisfiable || res.Verdict == Unknown) {
 		res.Stopped, res.Cap = r.findRedundant()
 	}
+	return res.Stopped
+}
+
+// dropLeaves removes the first n leaves, those of the search.
+func (r *Reference) dropLeaves(n int) {
+	copy(r.leaves.buf, r.leaves.buf[n:r.leaves.n])
+	r.leaves.n -= n
+}
+
+func (r *Reference) finish(res Result) Result {
 	res.Redundant = r.leaves.buf[:r.leaves.n]
-	if res.Verdict == Satisfiable && (r.leaves.n > 0 || res.Stopped) {
+	if res.Verdict != Unsatisfiable && res.Verdict != Valid && (r.leaves.n > 0 || res.Stopped) {
 		r.note(NoteLeafRedundancy)
 	}
 	res.Used = r.used[:r.nUsed]
@@ -866,6 +927,7 @@ func (r *Reference) reset() {
 	r.ids.n, r.shapes.n, r.shapeHeads.n, r.newEqs.n, r.allowed.n, r.leaves.n = 0, 0, 0, 0, 0, 0
 	r.undos.n, r.hard.n = 0, 0
 	r.checks, r.steps, r.depth, r.nUsed, r.usedSet, r.skipped = 0, 0, 0, 0, 0, 0
+	r.limit = r.budget
 }
 
 // stop turns a cap or the budget into a result in the deferred call of
@@ -915,7 +977,7 @@ func (r *Reference) note(n Note) {
 
 func (r *Reference) step(n int64) {
 	r.steps += n
-	if r.steps > r.budget {
+	if r.steps > r.limit {
 		panic(errBudget)
 	}
 }
@@ -1065,6 +1127,9 @@ func (r *Reference) decidable(l lit) bool {
 // value. A leaf is redundant as TRUE when its negation empties the bounds,
 // and as FALSE when the leaf does, as in redundantLeaves.
 func (r *Reference) leaveOneOut(negate ref, lo, hi int32, empty bool) {
+	if hi == lo {
+		return
+	}
 	if hi-lo == 1 {
 		g := int32(r.refs.buf[lo] >> 1)
 		r.checks++
@@ -1304,6 +1369,20 @@ func (r *Reference) satisfiable(base int) bool {
 		if check && !r.trailConsistent(empty) {
 			r.explainConflict(e)
 		} else {
+			if r.noSplit {
+				switch outcome, emptied := r.propagate(ors, e); outcome {
+				case propagated:
+					empty, check = emptied, true
+					continue
+				case stuck:
+					r.gaveUp = true
+					return true
+				case closed:
+					return true
+				}
+				// A conflict with no decision on the trail ends the search.
+				return false
+			}
 			if first == r.ors.n {
 				return true
 			}
@@ -1373,6 +1452,111 @@ func (r *Reference) freeArm(node int32, p span, e uint32) int32 {
 		}
 	}
 	return -1
+}
+
+// progress is what one step of the search without case splits did.
+type progress uint8
+
+const (
+	propagated progress = iota // an OR left with one arm put that arm on the trail
+	closed                     // every OR is closed, so the trail's model satisfies the predicate
+	stuck                      // every open OR keeps two or more arms and the trail implies none
+	conflict                   // an OR has no arm the trail allows
+)
+
+// propagate takes the search's next step without a case split. Each open OR
+// in ors[from:] loses the arms the trail contradicts, which stay out for the
+// rest of the search (stamped e in alone). An OR with an arm the trail
+// implies holds already and closes; an OR left with one arm closes and puts
+// that arm on the trail, and empty reports what assumeRange reports for it.
+func (r *Reference) propagate(from int, e uint32) (out progress, empty bool) {
+	out = closed
+	for i := from; i < r.ors.n; i++ {
+		o := &r.ors.buf[i]
+		if o.closed {
+			continue
+		}
+		p, neg := r.parts(o.f), o.f&1
+		live, last := 0, int32(-1)
+		for a := int32(0); a < p.n; a++ {
+			r.step(1)
+			slot := p.start + a
+			if r.alone[slot] == e {
+				continue
+			}
+			arm := r.refs.buf[slot] ^ neg
+			if !r.consistentWith(arm) {
+				r.alone[slot] = e
+				continue
+			}
+			if r.armImplied(arm) {
+				live = -1
+				break
+			}
+			live, last = live+1, a
+		}
+		switch live {
+		case -1:
+			o.closed = true
+		case 0:
+			return conflict, false
+		case 1:
+			o.closed = true
+			b, l0 := r.todo.n, r.lits.n
+			r.todo.push(r.refs.buf[p.start+last] ^ neg)
+			r.collect(b, -1)
+			return propagated, r.assumeRange(l0, r.lits.n)
+		default:
+			out = stuck
+		}
+	}
+	return out, false
+}
+
+// consistentWith reports whether the trail and f's literals under ANDs can
+// hold together, leaving the trail as it found it. Of f's ORs, only one with
+// no arm, which is FALSE, rules f out.
+func (r *Reference) consistentWith(f ref) bool {
+	lits, ors, undos, hard := r.lits.n, r.ors.n, r.undos.n, r.hard.n
+	b := r.todo.n
+	r.todo.push(f)
+	r.collect(b, -1)
+	ok := true
+	for _, o := range r.ors.buf[ors:r.ors.n] {
+		ok = ok && r.parts(o.f).n > 0
+	}
+	ok = ok && r.trailConsistent(r.assumeRange(lits, r.lits.n))
+	r.lits.n, r.ors.n, r.hard.n = lits, ors, hard
+	r.undoTo(undos)
+	return ok
+}
+
+// armImplied reports whether the trail implies f, which it does when f has
+// no OR inside and the trail contradicts the negation of each literal under
+// f's ANDs.
+func (r *Reference) armImplied(f ref) bool {
+	base := r.todo.n
+	defer func() { r.todo.n = base }()
+	r.todo.push(f)
+	for r.todo.n > base {
+		r.step(1)
+		r.todo.n--
+		g := r.todo.buf[r.todo.n]
+		switch r.groupKind(g) {
+		case kAnd:
+			p, neg := r.parts(g), g&1
+			for j := p.start; j < p.end(); j++ {
+				r.todo.push(r.refs.buf[j] ^ neg)
+			}
+		case kOr:
+			return false
+		default:
+			if r.consistentWith(g ^ 1) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // collect moves what the todo stack holds above base onto the trail: the
@@ -1570,10 +1754,11 @@ func Lines(res Result) []string {
 		return skipped(res, []string{"unsatisfiable"})
 	case Valid:
 		return skipped(res, []string{"valid"})
-	case Unknown:
-		return skipped(res, []string{"unknown", stopped})
 	}
 	lines := []string{"satisfiable"}
+	if res.Verdict == Unknown {
+		lines = []string{"unknown"}
+	}
 	for _, l := range res.Redundant {
 		as := "FALSE"
 		if l.AsTrue {
@@ -1581,7 +1766,7 @@ func Lines(res Result) []string {
 		}
 		lines = append(lines, "redundant: "+l.Text+", as "+as)
 	}
-	if res.Stopped {
+	if res.Stopped || res.Verdict == Unknown {
 		lines = append(lines, stopped)
 	}
 	return skipped(res, lines)
