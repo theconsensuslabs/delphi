@@ -401,6 +401,7 @@ type Reference struct {
 	htAt                     []uint32
 	hard                     stack[int32] // positions in lits of the trail's literals the incremental bounds cannot decide
 	hardFrom                 int          // where this search's entries in hard start
+	hardOK                   int          // hard[hardFrom:hardOK] passed the full check
 
 	fw      []int64 // MaxCombinedVariables squared
 	fwNodes [MaxCombinedVariables]int32
@@ -925,7 +926,7 @@ func (r *Reference) reset() {
 	r.trail.n, r.ngKeys.n, r.nogoods.n, r.ngLinks.n, r.explain.n = 0, 0, 0, 0, 0
 	r.sibs.n, r.tights.n, r.tightOf.n = 0, 0, 0
 	r.ids.n, r.shapes.n, r.shapeHeads.n, r.newEqs.n, r.allowed.n, r.leaves.n = 0, 0, 0, 0, 0, 0
-	r.undos.n, r.hard.n = 0, 0
+	r.undos.n, r.hard.n, r.hardOK = 0, 0, 0
 	r.checks, r.steps, r.depth, r.nUsed, r.usedSet, r.skipped = 0, 0, 0, 0, 0, 0
 	r.limit = r.budget
 }
@@ -1354,13 +1355,13 @@ func (r *Reference) unsat(g ref) bool {
 func (r *Reference) satisfiable(base int) bool {
 	e := r.next()
 	lits, ors, trail, ngKeys, nogoods, ngLinks := r.lits.n, r.ors.n, r.trail.n, r.ngKeys.n, r.nogoods.n, r.ngLinks.n
-	fe, undos, hard, hardFrom := r.fe, r.undos.n, r.hard.n, r.hardFrom
+	fe, undos, hard, hardFrom, hardOK := r.fe, r.undos.n, r.hard.n, r.hardFrom, r.hardOK
 	defer func() {
 		r.lits.n, r.ors.n, r.trail.n, r.ngKeys.n, r.nogoods.n, r.ngLinks.n = lits, ors, trail, ngKeys, nogoods, ngLinks
 		r.undoTo(undos)
-		r.fe, r.hard.n, r.hardFrom = fe, hard, hardFrom
+		r.fe, r.hard.n, r.hardFrom, r.hardOK = fe, hard, hardFrom, hardOK
 	}()
-	r.fe, r.hardFrom = e, r.hard.n
+	r.fe, r.hardFrom, r.hardOK = e, r.hard.n, r.hard.n
 	r.collect(base, -1)
 	empty := r.assumeRange(lits, r.lits.n)
 	check, first := true, ors
@@ -1425,6 +1426,7 @@ func (r *Reference) satisfiable(base int) bool {
 			r.lits.n, r.ors.n = int(d.lits), int(d.ors)
 			r.undoTo(int(d.undos))
 			r.hard.n = int(d.hard)
+			r.hardOK = min(r.hardOK, r.hard.n)
 			o := &r.ors.buf[d.or]
 			o.closed = false
 			first = int(d.or)
@@ -1527,6 +1529,7 @@ func (r *Reference) consistentWith(f ref) bool {
 	}
 	ok = ok && r.trailConsistent(r.assumeRange(lits, r.lits.n))
 	r.lits.n, r.ors.n, r.hard.n = lits, ors, hard
+	r.hardOK = min(r.hardOK, r.hard.n)
 	r.undoTo(undos)
 	return ok
 }

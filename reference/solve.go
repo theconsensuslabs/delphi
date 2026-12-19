@@ -1415,7 +1415,9 @@ func (r *Reference) assumeRange(lo, hi int) bool {
 
 // trailConsistent is the theory check of the whole trail. The incremental
 // bounds decide their literals, which assumeRange reported as empty, and
-// the full check decides the rest, which share no column with them.
+// the full check decides the rest, which share no column with them. A set
+// of literals that passed the full check still passes it, so the full check
+// runs only when hard has grown past what last passed.
 func (r *Reference) trailConsistent(empty bool) bool {
 	if r.noIncremental {
 		return r.consistent(0, r.lits.n)
@@ -1424,7 +1426,7 @@ func (r *Reference) trailConsistent(empty bool) bool {
 		r.checks++
 		return false
 	}
-	if r.hard.n == r.hardFrom {
+	if r.hard.n == r.hardFrom || r.hard.n == r.hardOK {
 		r.checks++
 		return true
 	}
@@ -1434,5 +1436,8 @@ func (r *Reference) trailConsistent(empty bool) bool {
 	}
 	ok := r.consistent(top, r.lits.n)
 	r.lits.n = top
+	if ok {
+		r.hardOK = r.hard.n
+	}
 	return ok
 }
