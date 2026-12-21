@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"encoding/json"
@@ -12,19 +12,19 @@ import (
 // work is the profiler's count of rows scanned.
 
 var duckdbEngine = engine{
-	unit: "rows",
-	open: func(s *session) error {
-		_, err := run(s.setup, duckdbBin(s), filepath.Join(s.dir, "t.duckdb"))
+	Unit: "rows",
+	Open: func(s *session) error {
+		_, err := run(s.Setup, duckdbBin(s), filepath.Join(s.Dir, "t.duckdb"))
 		return err
 	},
-	version: func(s *session) (string, error) {
+	Version: func(s *session) (string, error) {
 		out, err := run("", duckdbBin(s), "--version")
 		return firstLine(out), err
 	},
-	explain: duckdbExplain,
-	reads:   duckdbReads,
-	result: func(s *session, query string) ([]string, error) {
-		out, err := run(query+";", duckdbBin(s), "-csv", "-noheader", filepath.Join(s.dir, "t.duckdb"))
+	Explain: duckdbExplain,
+	Reads:   duckdbReads,
+	Result: func(s *session, query string) ([]string, error) {
+		out, err := run(query+";", duckdbBin(s), "-csv", "-noheader", filepath.Join(s.Dir, "t.duckdb"))
 		return nonEmptyLines(out), err
 	},
 }
@@ -42,7 +42,7 @@ type duckdbNode struct {
 var duckdbSkip = map[string]bool{"Estimated Cardinality": true, "Projections": true}
 
 func duckdbExplain(s *session, query string) (plan, error) {
-	out, err := run("EXPLAIN (FORMAT json) "+query+";", duckdbBin(s), "-json", filepath.Join(s.dir, "t.duckdb"))
+	out, err := run("EXPLAIN (FORMAT json) "+query+";", duckdbBin(s), "-json", filepath.Join(s.Dir, "t.duckdb"))
 	if err != nil {
 		return plan{}, err
 	}
@@ -54,17 +54,17 @@ func duckdbExplain(s *session, query string) (plan, error) {
 	if err := json.Unmarshal([]byte(out[start:]), &roots); err != nil {
 		return plan{}, err
 	}
-	p := plan{emptyKnown: true}
+	p := plan{EmptyKnown: true}
 	var walk func(n duckdbNode, depth int)
 	walk = func(n duckdbNode, depth int) {
-		p.empty = p.empty || n.Name == "EMPTY_RESULT"
+		p.Empty = p.Empty || n.Name == "EMPTY_RESULT"
 		line := strings.Repeat("  ", depth) + n.Name
 		for _, k := range sortedKeys(n.ExtraInfo) {
 			if v := joinAny(n.ExtraInfo[k]); v != "" && !duckdbSkip[k] {
 				line += "; " + k + ": " + v
 			}
 		}
-		p.lines = append(p.lines, line)
+		p.Lines = append(p.Lines, line)
 		for _, c := range n.Children {
 			walk(c, depth+1)
 		}
@@ -87,7 +87,7 @@ func joinAny(v any) string {
 }
 
 func duckdbReads(s *session, query string) (int64, error) {
-	out, err := run("EXPLAIN (ANALYZE, FORMAT json) "+query+";", duckdbBin(s), "-json", filepath.Join(s.dir, "t.duckdb"))
+	out, err := run("EXPLAIN (ANALYZE, FORMAT json) "+query+";", duckdbBin(s), "-json", filepath.Join(s.Dir, "t.duckdb"))
 	if err != nil {
 		return 0, err
 	}

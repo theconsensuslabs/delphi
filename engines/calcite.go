@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"errors"
@@ -13,17 +13,17 @@ import (
 // of its own, so it reports no work.
 
 var calciteEngine = engine{
-	unit:    "rows",
-	open:    calciteOpen,
-	version: calciteVersion,
-	explain: calciteExplain,
+	Unit:    "rows",
+	Open:    calciteOpen,
+	Version: calciteVersion,
+	Explain: calciteExplain,
 }
 
 // calciteHome holds calcite-classes, the compiled driver, and calcite-lib,
 // Calcite's jars; calcite/build.sh fills both.
 func calciteHome(s *session) string {
-	if s.bin != "" {
-		return s.bin
+	if s.Bin != "" {
+		return s.Bin
 	}
 	return cacheDir()
 }
@@ -46,5 +46,5 @@ func calciteVersion(s *session) (string, error) {
 }
 
 func calciteExplain(s *session, query string) (plan, error) {
-	return s.state.(*driver).explain(query, func(line string) bool { return strings.HasSuffix(line, "Values; rows: 0") })
+	return s.State.(*driver).explain(query, func(line string) bool { return strings.HasSuffix(line, "Values; rows: 0") })
 }

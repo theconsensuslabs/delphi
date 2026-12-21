@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"fmt"
@@ -9,8 +9,8 @@ import (
 )
 
 var elasticEngine = engine{
-	unit: "docs",
-	open: func(s *session) error {
+	Unit: "docs",
+	Open: func(s *session) error {
 		port, err := freePort()
 		if err != nil {
 			return err
@@ -19,12 +19,12 @@ var elasticEngine = engine{
 		if err != nil {
 			return err
 		}
-		log := filepath.Join(s.dir, "elasticsearch.log")
+		log := filepath.Join(s.Dir, "elasticsearch.log")
 		if err := startServer(s, log, []string{"ES_JAVA_OPTS=-Xms512m -Xmx512m"}, elasticBin(s),
 			"-E", "discovery.type=single-node", "-E", "xpack.security.enabled=false", "-E", "xpack.ml.enabled=false",
 			"-E", "ingest.geoip.downloader.enabled=false", "-E", "http.host=127.0.0.1", "-E", "http.port="+strconv.Itoa(port),
-			"-E", "transport.port="+strconv.Itoa(transport), "-E", "path.data="+filepath.Join(s.dir, "es-data"),
-			"-E", "path.logs="+filepath.Join(s.dir, "es-logs"), "-E", "cluster.name=delphi"); err != nil {
+			"-E", "transport.port="+strconv.Itoa(transport), "-E", "path.data="+filepath.Join(s.Dir, "es-data"),
+			"-E", "path.logs="+filepath.Join(s.Dir, "es-logs"), "-E", "cluster.name=delphi"); err != nil {
 			return err
 		}
 		url := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -43,7 +43,7 @@ var elasticEngine = engine{
 		}
 		return pythonDriver(s, "elasticsearch", url)
 	},
-	version: func(s *session) (string, error) {
+	Version: func(s *session) (string, error) {
 		out, err := runEnv([]string{"ES_JAVA_OPTS=-Xms64m -Xmx64m"}, "", elasticBin(s), "--version")
 		f := strings.Fields(strings.ReplaceAll(out, ",", " "))
 		for i, w := range f {
@@ -53,7 +53,7 @@ var elasticEngine = engine{
 		}
 		return strings.TrimSpace(out), err
 	},
-	explain: func(s *session, q string) (plan, error) { return s.state.(*driver).explain(q, nil) },
+	Explain: func(s *session, q string) (plan, error) { return s.State.(*driver).explain(q, nil) },
 }
 
 func elasticBin(s *session) string {

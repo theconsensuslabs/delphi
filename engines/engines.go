@@ -1,9 +1,8 @@
-package main
+package engines
 
 import (
 	"bufio"
 	"bytes"
-	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +45,20 @@ func runCombined(stdin string, name string, args ...string) string {
 	return string(out)
 }
 
+// stopProcess interrupts cmd, waits up to 30 seconds for it to exit, and kills
+// it if it is still running.
+func stopProcess(cmd *exec.Cmd) {
+	cmd.Process.Signal(os.Interrupt)
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		cmd.Process.Kill()
+		<-done
+	}
+}
+
 // startServer starts a long-running process, logging to log, and stops it
 // when the session closes.
 func startServer(s *session, log string, env []string, name string, args ...string) error {
@@ -60,16 +73,11 @@ func startServer(s *session, log string, env []string, name string, args ...stri
 		f.Close()
 		return err
 	}
+	s.onInterrupt(func() {
+		cmd.Process.Kill()
+	})
 	s.onClose(func() {
-		cmd.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { cmd.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			cmd.Process.Kill()
-			<-done
-		}
+		stopProcess(cmd)
 		f.Close()
 	})
 	return nil
@@ -119,8 +127,8 @@ func environ(env []string) []string {
 // findBin returns the variant's build when it names one, else the copy
 // pinned under the cache directory, else name on PATH.
 func findBin(s *session, name, cached string) string {
-	if s.bin != "" {
-		return s.bin
+	if s.Bin != "" {
+		return s.Bin
 	}
 	if cached != "" {
 		if p := filepath.Join(cacheDir(), cached); exists(p) {
@@ -141,8 +149,8 @@ func exists(path string) bool {
 // findBinDir is findBin for engines that need several programs from one
 // directory: the variant names the directory.
 func findBinDir(s *session, program, cached string) string {
-	if s.bin != "" {
-		return s.bin
+	if s.Bin != "" {
+		return s.Bin
 	}
 	if cached != "" && exists(filepath.Join(cacheDir(), cached, program)) {
 		return filepath.Join(cacheDir(), cached)
@@ -185,14 +193,23 @@ func startDriver(s *session, cmd *exec.Cmd) error {
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		in.Close()
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		in.Close()
+		out.Close()
 		return err
 	}
-	s.onClose(func() { in.Close(); cmd.Wait() })
-	s.state = &driver{in: in, out: bufio.NewReader(out)}
-	_, err = io.WriteString(in, s.setup+"\n@@QUERIES\n")
+	s.onInterrupt(func() {
+		cmd.Process.Kill()
+	})
+	s.onClose(func() {
+		in.Close()
+		stopProcess(cmd)
+	})
+	s.State = &driver{in: in, out: bufio.NewReader(out)}
+	_, err = io.WriteString(in, s.Setup+"\n@@QUERIES\n")
 	return err
 }
 
@@ -202,7 +219,7 @@ func (d *driver) explain(query string, emptyLine func(string) bool) (plan, error
 	if _, err := io.WriteString(d.in, strings.ReplaceAll(query, "\n", " ")+"\n"); err != nil {
 		return plan{}, err
 	}
-	p := plan{emptyKnown: true}
+	p := plan{EmptyKnown: true}
 	section := "plan"
 	for {
 		line, err := d.out.ReadString('\n')
@@ -214,10 +231,10 @@ func (d *driver) explain(query string, emptyLine func(string) bool) (plan, error
 		case line == "@@END":
 			return p, nil
 		case line == "@@EMPTY":
-			p.empty = true
+			p.Empty = true
 		case line == "@@RULES" || line == "@@ROWS" || line == "@@READ":
 			section = line
-			p.hasRows = p.hasRows || line == "@@ROWS"
+			p.HasRows = p.HasRows || line == "@@ROWS"
 		case strings.HasPrefix(line, "@@ERROR "):
 			for {
 				if l, err := d.out.ReadString('\n'); err != nil || l == "@@END\n" {
@@ -226,41 +243,38 @@ func (d *driver) explain(query string, emptyLine func(string) bool) (plan, error
 			}
 			return plan{}, errors.New(strings.TrimPrefix(line, "@@ERROR "))
 		case section == "@@RULES":
-			p.changedBy = dedupe(p.changedBy, line)
+			p.ChangedBy = dedupe(p.ChangedBy, line)
 		case section == "@@ROWS":
-			p.rows = append(p.rows, line)
+			p.Rows = append(p.Rows, line)
 		case section == "@@READ":
-			if p.work, err = strconv.ParseInt(line, 10, 64); err != nil {
+			if p.Work, err = strconv.ParseInt(line, 10, 64); err != nil {
 				return plan{}, fmt.Errorf("driver: work %q: %w", line, err)
 			}
-			p.hasWork = true
+			p.HasWork = true
 		default:
-			p.lines = append(p.lines, line)
-			p.empty = p.empty || (emptyLine != nil && emptyLine(line))
+			p.Lines = append(p.Lines, line)
+			p.Empty = p.Empty || (emptyLine != nil && emptyLine(line))
 		}
 	}
 }
 
-// Hyper, MongoDB, and Elasticsearch run through python/driver.py, in the
-// virtual environment that python/pyproject.toml describes. MongoDB and
+// Hyper, MongoDB, Elasticsearch, online, and z3 run through python/driver.py,
+// in the virtual environment that python/pyproject.toml describes. MongoDB and
 // Elasticsearch run as servers in the session directory.
-
-//go:embed python/driver.py python/translate.py python/oracle.py
-var pythonFiles embed.FS
 
 func pythonDriver(s *session, name, endpoint string) error {
 	for _, f := range []string{"driver.py", "translate.py", "oracle.py"} {
-		data, err := pythonFiles.ReadFile("python/" + f)
+		data, err := PythonFiles.ReadFile("python/" + f)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(s.dir, f), data, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(s.Dir, f), data, 0o644); err != nil {
 			return err
 		}
 	}
-	script := filepath.Join(s.dir, "driver.py")
+	script := filepath.Join(s.Dir, "driver.py")
 	python := filepath.Join(cacheDir(), "venv", "bin", "python")
-	return startDriver(s, exec.Command(python, "-I", script, name, endpoint, s.dir))
+	return startDriver(s, exec.Command(python, "-I", script, name, endpoint, s.Dir))
 }
 
 func pythonPackageVersion(pkg string) func(s *session) (string, error) {

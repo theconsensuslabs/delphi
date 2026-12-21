@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"errors"
@@ -15,31 +15,31 @@ import (
 // row count.
 
 var sqliteEngine = engine{
-	unit: "VM steps",
-	open: func(s *session) error {
-		_, err := run(s.setup, sqliteBin(s), filepath.Join(s.dir, "t.sqlite"))
+	Unit: "VM steps",
+	Open: func(s *session) error {
+		_, err := run(s.Setup, sqliteBin(s), filepath.Join(s.Dir, "t.sqlite"))
 		if err == nil {
 			// A build without tree tracing accepts .treetrace and prints nothing.
 			out := runCombined(".treetrace 0x1\nSELECT 1;\n", sqliteBin(s), ":memory:")
-			s.state = strings.Contains(out, "begin processing")
+			s.State = strings.Contains(out, "begin processing")
 		}
 		return err
 	},
-	version: func(s *session) (string, error) {
+	Version: func(s *session) (string, error) {
 		out, err := run("", sqliteBin(s), "--version")
 		v := firstLine(out)
 		if fields := strings.Fields(v); len(fields) > 0 {
 			v = fields[0]
 		}
-		if traced, _ := s.state.(bool); traced {
+		if traced, _ := s.State.(bool); traced {
 			v += " (debug build)"
 		}
 		return v, err
 	},
-	explain: sqliteExplain,
-	reads:   sqliteReads,
-	result: func(s *session, query string) ([]string, error) {
-		out, err := run(query+";", sqliteBin(s), "-csv", filepath.Join(s.dir, "t.sqlite"))
+	Explain: sqliteExplain,
+	Reads:   sqliteReads,
+	Result: func(s *session, query string) ([]string, error) {
+		out, err := run(query+";", sqliteBin(s), "-csv", filepath.Join(s.Dir, "t.sqlite"))
 		return nonEmptyLines(out), err
 	},
 }
@@ -67,7 +67,7 @@ var (
 )
 
 func sqliteExplain(s *session, query string) (plan, error) {
-	db := filepath.Join(s.dir, "t.sqlite")
+	db := filepath.Join(s.Dir, "t.sqlite")
 	out, err := run("EXPLAIN QUERY PLAN "+query+";", sqliteBin(s), db)
 	if err != nil {
 		return plan{}, err
@@ -75,10 +75,10 @@ func sqliteExplain(s *session, query string) (plan, error) {
 	var p plan
 	for _, line := range nonEmptyLines(out) {
 		if line != "QUERY PLAN" {
-			p.lines = append(p.lines, line)
+			p.Lines = append(p.Lines, line)
 		}
 	}
-	if traced, _ := s.state.(bool); traced {
+	if traced, _ := s.State.(bool); traced {
 		// The trace goes to standard error.
 		trace := runCombined(".treetrace 0x3ffff\nEXPLAIN QUERY PLAN "+query+";\n", sqliteBin(s), db)
 		for line := range strings.SplitSeq(trace, "\n") {
@@ -88,7 +88,7 @@ func sqliteExplain(s *session, query string) (plan, error) {
 			}
 			for _, r := range sqliteRewrites {
 				if r.pattern.MatchString(m[1]) {
-					p.changedBy = dedupe(p.changedBy, r.name)
+					p.ChangedBy = dedupe(p.ChangedBy, r.name)
 				}
 			}
 		}
@@ -97,7 +97,7 @@ func sqliteExplain(s *session, query string) (plan, error) {
 }
 
 func sqliteReads(s *session, query string) (int64, error) {
-	out, err := run(".stats vmstep\n"+query+";\n", sqliteBin(s), filepath.Join(s.dir, "t.sqlite"))
+	out, err := run(".stats vmstep\n"+query+";\n", sqliteBin(s), filepath.Join(s.Dir, "t.sqlite"))
 	if err != nil {
 		return 0, err
 	}

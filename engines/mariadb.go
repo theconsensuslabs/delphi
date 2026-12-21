@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"encoding/json"
@@ -12,30 +12,30 @@ import (
 // MariaDB shares MySQL's client, optimizer trace, and results in mysql.go.
 
 var mariadbEngine = engine{
-	unit: "rows",
-	open: mariadbOpen,
-	version: func(s *session) (string, error) {
+	Unit: "rows",
+	Open: mariadbOpen,
+	Version: func(s *session) (string, error) {
 		out, err := mysqlSQL(s, "SELECT version()")
 		return firstLine(out), err
 	},
-	explain: mariadbExplain,
-	reads:   mariadbReads,
-	result:  mysqlResult,
+	Explain: mariadbExplain,
+	Reads:   mariadbReads,
+	Result:  mysqlResult,
 }
 
 func mariadbOpen(s *session) error {
 	bin := findBinDir(s, "mariadbd", filepath.Join("mariadb", "bin"))
 	base := filepath.Dir(bin)
-	data, socket, log := filepath.Join(s.dir, "data"), filepath.Join(s.dir, "sock"), filepath.Join(s.dir, "err.log")
+	data, socket, log := filepath.Join(s.Dir, "data"), filepath.Join(s.Dir, "sock"), filepath.Join(s.Dir, "err.log")
 	if _, err := run("", filepath.Join(base, "scripts", "mariadb-install-db"), "--no-defaults", "--basedir="+base,
 		"--datadir="+data, "--auth-root-authentication-method=normal"); err != nil {
 		return err
 	}
 	if err := startServer(s, log, nil, filepath.Join(bin, "mariadbd"), "--no-defaults", "--basedir="+base, "--datadir="+data,
-		"--socket="+socket, "--skip-networking", "--log-error="+log, "--pid-file="+filepath.Join(s.dir, "pid")); err != nil {
+		"--socket="+socket, "--skip-networking", "--log-error="+log, "--pid-file="+filepath.Join(s.Dir, "pid")); err != nil {
 		return err
 	}
-	s.state = filepath.Join(bin, "mariadb")
+	s.State = filepath.Join(bin, "mariadb")
 	return mysqlFamilySetup(s, log)
 }
 
@@ -50,7 +50,7 @@ func mariadbExplain(s *session, query string) (plan, error) {
 	if len(lines) == 0 {
 		return plan{}, errors.New("no plan in mariadb output")
 	}
-	p := plan{emptyKnown: true}
+	p := plan{EmptyKnown: true}
 	for _, line := range lines[:len(lines)-1] {
 		f := strings.Split(line, "\t")
 		switch {
@@ -59,14 +59,14 @@ func mariadbExplain(s *session, query string) (plan, error) {
 			if i := strings.LastIndex(text, " where "); i >= 0 {
 				text = "rewritten WHERE: " + text[i+len(" where "):]
 			}
-			p.lines = append(p.lines, text)
-			p.empty = p.empty || strings.HasSuffix(f[2], " where 0")
+			p.Lines = append(p.Lines, text)
+			p.Empty = p.Empty || strings.HasSuffix(f[2], " where 0")
 		case len(f) >= 11:
-			p.lines = append(p.lines, fmt.Sprintf("table %s: type %s, key %s, rows %s; %s", f[2], f[3], f[5], f[8], f[10]))
-			p.empty = p.empty || strings.Contains(f[10], "Impossible WHERE")
+			p.Lines = append(p.Lines, fmt.Sprintf("table %s: type %s, key %s, rows %s; %s", f[2], f[3], f[5], f[8], f[10]))
+			p.Empty = p.Empty || strings.Contains(f[10], "Impossible WHERE")
 		}
 	}
-	p.changedBy = mysqlTraceSteps(lines[len(lines)-1])
+	p.ChangedBy = mysqlTraceSteps(lines[len(lines)-1])
 	return p, nil
 }
 

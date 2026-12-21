@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"math"
@@ -13,15 +13,15 @@ import (
 // returned plus the rows its filters removed.
 
 var postgresEngine = engine{
-	unit: "rows",
-	open: postgresOpen,
-	version: func(s *session) (string, error) {
+	Unit: "rows",
+	Open: postgresOpen,
+	Version: func(s *session) (string, error) {
 		out, err := postgresSQL(s, "SHOW server_version")
 		return firstLine(out), err
 	},
-	explain: postgresExplain,
-	reads:   postgresReads,
-	result: func(s *session, query string) ([]string, error) {
+	Explain: postgresExplain,
+	Reads:   postgresReads,
+	Result: func(s *session, query string) ([]string, error) {
 		out, err := postgresSQL(s, query)
 		return nonEmptyLines(out), err
 	},
@@ -33,26 +33,26 @@ var postgresEnv = []string{"LC_ALL=en_US.UTF-8"}
 
 func postgresOpen(s *session) error {
 	bin := findBinDir(s, "postgres", filepath.Join("postgresql", "bin"))
-	data := filepath.Join(s.dir, "pg")
+	data := filepath.Join(s.Dir, "pg")
 	if _, err := runEnv(postgresEnv, "", filepath.Join(bin, "initdb"), "-D", data, "-A", "trust", "-U", "postgres", "-E", "UTF8", "--no-sync"); err != nil {
 		return err
 	}
-	log := filepath.Join(s.dir, "pg.log")
-	if err := startServer(s, log, postgresEnv, filepath.Join(bin, "postgres"), "-D", data, "-k", s.dir, "-c", "listen_addresses=", "-c", "fsync=off", "-p", "5432"); err != nil {
+	log := filepath.Join(s.Dir, "pg.log")
+	if err := startServer(s, log, postgresEnv, filepath.Join(bin, "postgres"), "-D", data, "-k", s.Dir, "-c", "listen_addresses=", "-c", "fsync=off", "-p", "5432"); err != nil {
 		return err
 	}
-	s.state = bin
+	s.State = bin
 	if err := waitUntil(log, func() error { _, err := postgresSQL(s, "SELECT 1"); return err }); err != nil {
 		return err
 	}
-	_, err := psql(s, s.setup, "-q", "-v", "ON_ERROR_STOP=1")
+	_, err := psql(s, s.Setup, "-q", "-v", "ON_ERROR_STOP=1")
 	return err
 }
 
 // psql runs psql against the session's server with stdin and the extra flags.
 func psql(s *session, stdin string, extra ...string) (string, error) {
-	bin, _ := s.state.(string)
-	return run(stdin, filepath.Join(bin, "psql"), append([]string{"-X", "-h", s.dir, "-p", "5432", "-U", "postgres", "-d", "postgres"}, extra...)...)
+	bin, _ := s.State.(string)
+	return run(stdin, filepath.Join(bin, "psql"), append([]string{"-X", "-h", s.Dir, "-p", "5432", "-U", "postgres", "-d", "postgres"}, extra...)...)
 }
 
 func postgresSQL(s *session, sql string) (string, error) {
@@ -64,9 +64,9 @@ func postgresExplain(s *session, query string) (plan, error) {
 	if err != nil {
 		return plan{}, err
 	}
-	p := plan{emptyKnown: true, lines: nonEmptyLines(out)}
-	for _, line := range p.lines {
-		p.empty = p.empty || strings.TrimSpace(line) == "One-Time Filter: false"
+	p := plan{EmptyKnown: true, Lines: nonEmptyLines(out)}
+	for _, line := range p.Lines {
+		p.Empty = p.Empty || strings.TrimSpace(line) == "One-Time Filter: false"
 	}
 	return p, nil
 }

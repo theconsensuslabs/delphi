@@ -6,7 +6,7 @@
                               engine, family, variant, and size, the verdict,
                               the median ms over the repeats, the peak MB, and
                               the error text when the run failed
-  scale.py table SUMMARY      prints the large-shapes table for the README
+  scale.py table SUMMARY      prints the large-shapes table for docs/scale.md
 """
 import json
 import os

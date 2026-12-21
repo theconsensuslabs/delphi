@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"encoding/json"
@@ -37,7 +37,7 @@ var planTimers = map[string]planTimer{
 
 // runPlanTimes prints one JSON line per query and variant with the
 // planning times, in a fresh session for each variant.
-func runPlanTimes(e engine, name string, setup string, queries []query, n int, variants ...variant) {
+func RunPlanTimes(e engine, name string, setup string, queries []query, n int, variants ...variant) {
 	t, ok := planTimers[name]
 	if !ok {
 		fail(fmt.Errorf("no planning timer for %s", name))
@@ -47,23 +47,23 @@ func runPlanTimes(e engine, name string, setup string, queries []query, n int, v
 	}
 	out := json.NewEncoder(os.Stdout)
 	for _, v := range variants {
-		s, version, err := openSession(e, name, v, setup)
+		s, version, err := OpenSession(e, name, v, setup)
 		if err != nil {
 			fail(err)
 		}
 		for _, q := range queries {
-			row := map[string]any{"engine": name, "version": version, "method": t.method, "query": q.sql}
-			if v.name != "" {
-				row["variant"] = v.name
+			row := map[string]any{"engine": name, "version": version, "method": t.method, "query": q.SQL}
+			if v.Name != "" {
+				row["variant"] = v.Name
 			}
-			if times, err := t.time(s, q.sql, n); err != nil {
+			if times, err := t.time(s, q.SQL, n); err != nil {
 				row["error"] = err.Error()
 			} else {
 				row["plan_us"] = times
 			}
 			out.Encode(row)
 		}
-		s.close()
+		s.Close()
 	}
 }
 
@@ -102,14 +102,14 @@ func duckdbPlanTime(s *session, query string, n int) ([]float64, error) {
 	var script strings.Builder
 	script.WriteString("SET enable_profiling='json';\n")
 	for i := range n + 1 {
-		fmt.Fprintf(&script, "SET profiling_output='%s';\n%s;\n", filepath.Join(s.dir, fmt.Sprintf("profile%d.json", i)), query)
+		fmt.Fprintf(&script, "SET profiling_output='%s';\n%s;\n", filepath.Join(s.Dir, fmt.Sprintf("profile%d.json", i)), query)
 	}
-	if _, err := run(script.String(), duckdbBin(s), filepath.Join(s.dir, "t.duckdb")); err != nil {
+	if _, err := run(script.String(), duckdbBin(s), filepath.Join(s.Dir, "t.duckdb")); err != nil {
 		return nil, err
 	}
 	var times []float64
 	for i := 1; i <= n; i++ {
-		data, err := os.ReadFile(filepath.Join(s.dir, fmt.Sprintf("profile%d.json", i)))
+		data, err := os.ReadFile(filepath.Join(s.Dir, fmt.Sprintf("profile%d.json", i)))
 		if err != nil {
 			return nil, err
 		}
@@ -128,11 +128,11 @@ func duckdbPlanTime(s *session, query string, n int) ([]float64, error) {
 var clickhouseEvent = regexp.MustCompile(`(QueryAnalysisMicroseconds|QueryPlanBuildMicroseconds|QueryPlanOptimizeMicroseconds): (\d+)`)
 
 func clickhousePlanTime(s *session, query string, n int) ([]float64, error) {
-	file := filepath.Join(s.dir, "plantime.sql")
+	file := filepath.Join(s.Dir, "plantime.sql")
 	if err := os.WriteFile(file, []byte(repeat(clickhouseNormalize(query)+" FORMAT Null", n)), 0o644); err != nil {
 		return nil, err
 	}
-	out := runCombined("", clickhouseBin(s), "local", "--path", filepath.Join(s.dir, "ch"), "--multiquery",
+	out := runCombined("", clickhouseBin(s), "local", "--path", filepath.Join(s.Dir, "ch"), "--multiquery",
 		"--print-profile-events", "--queries-file", file)
 	// Each query prints the query's events, then the next query starts; a new
 	// QueryAnalysis line opens a query's group.
@@ -152,7 +152,7 @@ func clickhousePlanTime(s *session, query string, n int) ([]float64, error) {
 var sqliteTimer = regexp.MustCompile(`Run Time: real [0-9.]+ user ([0-9.]+) sys ([0-9.]+)`)
 
 func sqlitePlanTime(s *session, query string, n int) ([]float64, error) {
-	out, err := run(".timer on\n"+repeat("EXPLAIN QUERY PLAN "+query, n), sqliteBin(s), filepath.Join(s.dir, "t.sqlite"))
+	out, err := run(".timer on\n"+repeat("EXPLAIN QUERY PLAN "+query, n), sqliteBin(s), filepath.Join(s.Dir, "t.sqlite"))
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ var cockroachPlanning = regexp.MustCompile(`planning time: ([0-9.]+)(µs|ms|s)`)
 
 func cockroachPlanTime(s *session, query string, n int) ([]float64, error) {
 	// A cached plan would time a cache lookup, not planning.
-	args := []string{"sql", "--insecure", "--host=" + s.state.(string), "--format=tsv",
+	args := []string{"sql", "--insecure", "--host=" + s.State.(string), "--format=tsv",
 		"-e", "SET CLUSTER SETTING sql.query_cache.enabled = false"}
 	for range n + 1 {
 		args = append(args, "-e", "EXPLAIN ANALYZE "+query)

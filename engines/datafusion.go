@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"encoding/csv"
@@ -15,15 +15,15 @@ import (
 // runs the setup again.
 
 var datafusionEngine = engine{
-	unit: "rows",
-	open: func(*session) error { return nil },
-	version: func(s *session) (string, error) {
+	Unit: "rows",
+	Open: func(*session) error { return nil },
+	Version: func(s *session) (string, error) {
 		out, err := run("", datafusionBin(s), "--version")
 		return strings.TrimPrefix(firstLine(out), "datafusion-cli "), err
 	},
-	explain: datafusionExplain,
-	reads:   datafusionReads,
-	result: func(s *session, query string) ([]string, error) {
+	Explain: datafusionExplain,
+	Reads:   datafusionReads,
+	Result: func(s *session, query string) ([]string, error) {
 		out, err := datafusionRun(s, query)
 		if err != nil {
 			return nil, err
@@ -40,8 +40,8 @@ var datafusionEngine = engine{
 func datafusionBin(s *session) string { return findBin(s, "datafusion-cli", "") }
 
 func datafusionRun(s *session, statement string) (string, error) {
-	file := filepath.Join(s.dir, "query.sql")
-	if err := os.WriteFile(file, []byte(s.setup+"\n"+statement+";\n"), 0o644); err != nil {
+	file := filepath.Join(s.Dir, "query.sql")
+	if err := os.WriteFile(file, []byte(s.Setup+"\n"+statement+";\n"), 0o644); err != nil {
 		return "", err
 	}
 	return run("", datafusionBin(s), "-q", "--format", "csv", "-f", file)
@@ -60,7 +60,7 @@ func datafusionExplain(s *session, query string) (plan, error) {
 	if err != nil {
 		return plan{}, err
 	}
-	p := plan{emptyKnown: true}
+	p := plan{EmptyKnown: true}
 	last, analyzed := "", false
 	for _, r := range records[1:] {
 		kind, text := r[0], r[1]
@@ -68,10 +68,10 @@ func datafusionExplain(s *session, query string) (plan, error) {
 		case kind == "analyzed_logical_plan":
 			analyzed, last = true, text
 		case kind == "logical_plan":
-			p.lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
-			p.empty = strings.Contains(text, "EmptyRelation")
+			p.Lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
+			p.Empty = strings.Contains(text, "EmptyRelation")
 		case analyzed && strings.HasPrefix(kind, "logical_plan after ") && text != "SAME TEXT AS ABOVE" && text != last:
-			p.changedBy = dedupe(p.changedBy, strings.TrimPrefix(kind, "logical_plan after "))
+			p.ChangedBy = dedupe(p.ChangedBy, strings.TrimPrefix(kind, "logical_plan after "))
 			last = text
 		}
 	}

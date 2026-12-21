@@ -1,4 +1,4 @@
-"""table.py RESULTS [PROBES]: the README's results tables, graded from delphi's JSON.
+"""table.py RESULTS [PROBES]: the results tables (docs/results.md), graded from delphi's JSON.
 
 table.py --overview RESULTS PROBES ...: for each pair, how many probes each
 engine planned optimally, one column per probe set, ranked by the first set.
@@ -8,13 +8,14 @@ optimally.
 RESULTS holds ENGINE.jsonl for every engine, online.jsonl, and
 online-nocheck.jsonl, as run.sh writes them for PROBES (default
 probes.sql). Each cell compares the engine's plan with the best plan the
-reference shows is possible. Each section of PROBES gets a table with an
-engine per row and a probe per column, followed by a table of how many probes
-each engine planned optimally. For composed.sql a table per axis gives, for
-each value of that axis, how many of the probes judged each engine planned
-optimally."""
+reference shows is possible. Each section of PROBES gets a transposed table
+with a probe per row and an abbreviated engine per column, followed by a table
+of how many probes each engine planned optimally. For composed.sql a table per
+axis gives, for each value of that axis, how many of the probes judged each
+engine planned optimally."""
 import json
 import os
+import re
 import sys
 import unicodedata
 
@@ -25,6 +26,10 @@ ENGINES = [("duckdb", "DuckDB"), ("sqlite", "SQLite"), ("datafusion", "DataFusio
            ("postgres+ce", "PostgreSQL with constraint_exclusion on"), ("mysql", "MySQL"),
            ("mariadb", "MariaDB"), ("calcite", "Calcite"), ("hyper", "Hyper"),
            ("mongodb", "MongoDB"), ("cockroach", "CockroachDB"), ("elasticsearch", "Elasticsearch")]
+ABBR = {"calcite": "Cal", "cockroach": "CRDB", "duckdb": "Duck", "elasticsearch": "ES",
+        "datafusion": "DF", "hyper": "Hyp", "postgres+ce": "PG+", "clickhouse": "CH",
+        "mongodb": "Mongo", "mysql": "My", "mariadb": "Ma", "postgres": "PG",
+        "sqlite": "SQLi"}
 # Engines whose setup cannot declare a premise, so a premise probe does not apply.
 NO_PREMISE = {"check": {"calcite", "hyper", "datafusion", "mongodb", "elasticsearch"},
               "not-null": {"mongodb", "elasticsearch"}}
@@ -223,10 +228,21 @@ def graded(results, probes_name):
           cell[1] += 1
           cell[0] += ref.startswith("✅")
     leaves = sum(l.startswith("redundant:") for l in o)
-    shown = pred if len(pred) < 60 else pred[:57] + "..."
+    shown = display_predicate(pred)
     sections.setdefault(title, []).append(
       ("`%s`" % shown, dict(zip(engines, cells)), symbol(ref), o[0], str(leaves) if leaves else "none"))
   return names, sections, score, by_axis
+
+
+def display_predicate(pred):
+  """Full SQL predicate, shortening only giant repetitive chains."""
+  if re.match(r"^x > 1 AND x > 2 AND ", pred):
+    last = re.findall(r"x > \d+", pred)[-1]
+    return "x > 1 AND ... AND " + last
+  if len(pred) > 95 and "x >= 0 AND y >= 1 AND z >= 2 AND w >= 3" in pred:
+    n_excl = len(re.findall(r"<>", pred))
+    return "x >= 0 AND y >= 1 AND ... (%d <> exclusions)" % n_excl
+  return pred
 
 
 def main(results, probes_name="probes.sql"):
@@ -234,21 +250,20 @@ def main(results, probes_name="probes.sql"):
   name = dict(zip([e for e, _ in ENGINES], names))
   engines = ranked(score)
   names = [name[e] for e in engines]
+  abbrs = [ABBR[e] for e in engines]
   first = True
   for title, probes_in in sections.items():
     if not first:
       print()
     first = False
-    print("**%s**" % title)
+    print("### %s" % title)
     print()
-    rows = [["Engine"] + [p[0] for p in probes_in], ["---"] * (len(probes_in) + 1)]
-    rows += [[n] + [p[1][e] for p in probes_in] for e, n in zip(engines, names)]
-    rows.append(["Reference (online) against Z3"] + [p[2] for p in probes_in])
-    rows.append(["Reference verdict"] + [p[3] for p in probes_in])
-    rows.append(["Redundant leaves"] + [p[4] for p in probes_in])
+    rows = [["Probe", "Verdict", "Redund."] + abbrs + ["Ref"], ["---"] * (len(abbrs) + 4)]
+    for pred_cell, cells, ref, verdict, leaves in probes_in:
+      rows.append([pred_cell, verdict, leaves] + [cells[e] for e in engines] + [ref])
     print("\n".join(aligned(rows)))
   print()
-  print("**Optimal, of the probes judged**")
+  print("### Optimal, of the probes judged")
   print()
   rows = [["Engine", "Optimal"], ["---"] * 2]
   rows += [[n, share(score[e])] for e, n in zip(engines + ["online"], names + ["Reference (online)"])]
@@ -258,7 +273,7 @@ def main(results, probes_name="probes.sql"):
     if not values:
       continue
     print()
-    print("**Optimal by %s**" % axis)
+    print("### Optimal by %s" % axis)
     print()
     rows = [["Engine"] + ["%s=%s" % (axis, v) for v in values], ["---"] * (len(values) + 1)]
     for e, n in zip(engines + ["online"], names + ["Reference (online)"]):
@@ -268,6 +283,8 @@ def main(results, probes_name="probes.sql"):
 
 def share(count):
   """An [optimal, judged] count as a cell, with the percentage that ranks it."""
+  if count[1] == 0:
+    return "none judged"
   return "%d of %d (%d%%)" % (count[0], count[1], round(100 * count[0] / count[1]))
 
 

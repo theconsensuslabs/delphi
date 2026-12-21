@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"encoding/json"
@@ -15,15 +15,15 @@ import (
 // that changed it become CHANGED BY.
 
 var mysqlEngine = engine{
-	unit: "rows",
-	open: mysqlOpen,
-	version: func(s *session) (string, error) {
+	Unit: "rows",
+	Open: mysqlOpen,
+	Version: func(s *session) (string, error) {
 		out, err := mysqlSQL(s, "SELECT version()")
 		return firstLine(out), err
 	},
-	explain: mysqlExplain,
-	reads:   mysqlReads,
-	result:  mysqlResult,
+	Explain: mysqlExplain,
+	Reads:   mysqlReads,
+	Result:  mysqlResult,
 }
 
 func mysqlResult(s *session, query string) ([]string, error) {
@@ -33,34 +33,34 @@ func mysqlResult(s *session, query string) ([]string, error) {
 
 func mysqlOpen(s *session) error {
 	bin := findBinDir(s, "mysqld", filepath.Join("mysql", "bin"))
-	data, socket, log := filepath.Join(s.dir, "data"), filepath.Join(s.dir, "sock"), filepath.Join(s.dir, "err.log")
+	data, socket, log := filepath.Join(s.Dir, "data"), filepath.Join(s.Dir, "sock"), filepath.Join(s.Dir, "err.log")
 	if _, err := run("", filepath.Join(bin, "mysqld"), "--no-defaults", "--initialize-insecure", "--datadir="+data, "--log-error="+log); err != nil {
 		return err
 	}
 	if err := startServer(s, log, nil, filepath.Join(bin, "mysqld"), "--no-defaults", "--datadir="+data, "--socket="+socket,
-		"--skip-networking", "--mysqlx=OFF", "--log-error="+log, "--pid-file="+filepath.Join(s.dir, "pid")); err != nil {
+		"--skip-networking", "--mysqlx=OFF", "--log-error="+log, "--pid-file="+filepath.Join(s.Dir, "pid")); err != nil {
 		return err
 	}
 	// The session state is the path of the client.
-	s.state = filepath.Join(bin, "mysql")
+	s.State = filepath.Join(bin, "mysql")
 	return mysqlFamilySetup(s, log)
 }
 
 func mysqlFamilySetup(s *session, log string) error {
-	client := s.state.(string)
-	socket := filepath.Join(s.dir, "sock")
+	client := s.State.(string)
+	socket := filepath.Join(s.Dir, "sock")
 	if err := waitUntil(log, func() error {
 		_, err := run("CREATE DATABASE IF NOT EXISTS p", client, "-uroot", "-S", socket)
 		return err
 	}); err != nil {
 		return err
 	}
-	_, err := run(s.setup, client, "-uroot", "-S", socket, "p")
+	_, err := run(s.Setup, client, "-uroot", "-S", socket, "p")
 	return err
 }
 
 func mysqlSQL(s *session, sql string) (string, error) {
-	return run(sql, s.state.(string), "-uroot", "-S", filepath.Join(s.dir, "sock"), "-r", "-N", "-B", "p")
+	return run(sql, s.State.(string), "-uroot", "-S", filepath.Join(s.Dir, "sock"), "-r", "-N", "-B", "p")
 }
 
 var mysqlCost = regexp.MustCompile(`  \(cost=[^)]*\)|  \(rows=[^)]*\)`)
@@ -74,14 +74,14 @@ func mysqlExplain(s *session, query string) (plan, error) {
 	if len(lines) == 0 {
 		return plan{}, errors.New("no plan in mysql output")
 	}
-	p := plan{emptyKnown: true}
+	p := plan{EmptyKnown: true}
 	for _, line := range lines[:len(lines)-1] {
 		line = mysqlCost.ReplaceAllString(line, "")
-		p.lines = append(p.lines, line)
-		p.empty = p.empty || strings.Contains(line, "Impossible WHERE") || strings.Contains(line, "Zero rows") ||
+		p.Lines = append(p.Lines, line)
+		p.Empty = p.Empty || strings.Contains(line, "Impossible WHERE") || strings.Contains(line, "Zero rows") ||
 			strings.Contains(line, "Zero input rows")
 	}
-	p.changedBy = mysqlTraceSteps(lines[len(lines)-1])
+	p.ChangedBy = mysqlTraceSteps(lines[len(lines)-1])
 	return p, nil
 }
 

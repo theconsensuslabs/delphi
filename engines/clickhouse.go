@@ -1,4 +1,4 @@
-package main
+package engines
 
 import (
 	"errors"
@@ -16,15 +16,15 @@ import (
 // profile event.
 
 var clickhouseEngine = engine{
-	unit: "rows",
-	open: clickhouseOpen,
-	version: func(s *session) (string, error) {
+	Unit: "rows",
+	Open: clickhouseOpen,
+	Version: func(s *session) (string, error) {
 		out, err := clickhouseRun(s, "SELECT version()")
 		return firstLine(out), err
 	},
-	explain: clickhouseExplain,
-	reads:   clickhouseReads,
-	result: func(s *session, query string) ([]string, error) {
+	Explain: clickhouseExplain,
+	Reads:   clickhouseReads,
+	Result: func(s *session, query string) ([]string, error) {
 		out, err := clickhouseRun(s, query+" FORMAT CSV")
 		return nonEmptyLines(out), err
 	},
@@ -33,7 +33,7 @@ var clickhouseEngine = engine{
 func clickhouseBin(s *session) string { return findBin(s, "clickhouse", "") }
 
 func clickhouseRun(s *session, sql string) (string, error) {
-	return run(sql, clickhouseBin(s), "local", "--path", filepath.Join(s.dir, "ch"), "--multiquery")
+	return run(sql, clickhouseBin(s), "local", "--path", filepath.Join(s.Dir, "ch"), "--multiquery")
 }
 
 var (
@@ -49,7 +49,7 @@ var (
 )
 
 func clickhouseOpen(s *session) error {
-	if _, err := clickhouseRun(s, s.setup); err != nil {
+	if _, err := clickhouseRun(s, s.Setup); err != nil {
 		return err
 	}
 	out := runCombined("EXPLAIN QUERY TREE dump_passes = 1, passes = 100000 SELECT 1", clickhouseBin(s), "local")
@@ -67,7 +67,7 @@ func clickhouseOpen(s *session) error {
 			passes = append(passes, m[2])
 		}
 	}
-	s.state = passes
+	s.State = passes
 	return nil
 }
 
@@ -81,7 +81,7 @@ func clickhouseNormalize(query string) string {
 }
 
 func clickhouseExplain(s *session, query string) (plan, error) {
-	passes, _ := s.state.([]string)
+	passes, _ := s.State.([]string)
 	var b strings.Builder
 	for k := 0; k <= len(passes); k++ {
 		fmt.Fprintf(&b, "SELECT '@@pass %d';\nEXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1, passes = %d %s;\n", k, k, query)
@@ -107,28 +107,28 @@ func clickhouseExplain(s *session, query string) (plan, error) {
 	}
 	sections[key] = text.String()
 
-	p := plan{emptyKnown: true}
+	p := plan{EmptyKnown: true}
 	previous := clickhouseNormalize(sections["pass 0"])
 	for k, name := range passes {
 		current := clickhouseNormalize(sections[fmt.Sprintf("pass %d", k+1)])
 		if current != previous {
-			p.changedBy = dedupe(p.changedBy, name)
+			p.ChangedBy = dedupe(p.ChangedBy, name)
 		}
 		previous = current
 	}
 	for _, line := range nonEmptyLines(clickhouseNormalize(sections[fmt.Sprintf("pass %d", len(passes))])) {
-		p.lines = append(p.lines, line)
+		p.Lines = append(p.Lines, line)
 		if t := strings.TrimSpace(line); t == "WHERE 0" || t == "WHERE false" {
-			p.empty = true
+			p.Empty = true
 		}
 	}
 	for _, line := range nonEmptyLines(sections["plan"]) {
 		if !clickhousePlanLines.MatchString(line) {
 			continue
 		}
-		p.lines = append(p.lines, line)
+		p.Lines = append(p.Lines, line)
 		if strings.Contains(line, "ReadNothing") || clickhouseNoGranules.MatchString(line) {
-			p.empty = true
+			p.Empty = true
 		}
 	}
 	return p, nil
@@ -137,7 +137,7 @@ func clickhouseExplain(s *session, query string) (plan, error) {
 var clickhouseSelectedRows = regexp.MustCompile(`SelectedRows: (\d+)`)
 
 func clickhouseReads(s *session, query string) (int64, error) {
-	out := runCombined(query+" FORMAT Null", clickhouseBin(s), "local", "--path", filepath.Join(s.dir, "ch"),
+	out := runCombined(query+" FORMAT Null", clickhouseBin(s), "local", "--path", filepath.Join(s.Dir, "ch"),
 		"--print-profile-events", "--profile-events-delay-ms=-1")
 	if strings.Contains(out, "DB::Exception") {
 		return 0, errors.New(firstLine(out))
